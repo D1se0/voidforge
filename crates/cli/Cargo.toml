@@ -1,0 +1,13 @@
+[package]
+name = "voidforge-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "voidforge"
+path = "src/main.rs"
+
+[dependencies]
+voidforge-core = { path = "../core" }
+serde_json.workspace = true

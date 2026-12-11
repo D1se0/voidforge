@@ -1,0 +1,120 @@
+//! Append-only JSON Lines audit log with a SHA-256 hash chain (tamper-evident).
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::fs::{File, OpenOptions};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AuditRecord {
+    pub ts_unix_ms: u128,
+    pub user: String,
+    pub device_id: String,
+    pub device_path: String,
+    pub operation: String,
+    pub method: String,
+    pub mode: String,
+    pub result: String,
+    pub details: serde_json::Value,
+    pub prev_hash: String,
+    pub hash: String,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum AuditError {
+    #[error("io: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("json: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("chain broken at line {0}")]
+    ChainBroken(usize),
+}
+
+pub struct AuditLog {
+    path: PathBuf,
+    last_hash: String,
+}
+
+const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+
+fn compute_hash(r: &AuditRecord) -> String {
+    let mut c = r.clone();
+    c.hash = String::new();
+    let mut h = Sha256::new();
+    h.update(serde_json::to_vec(&c).expect("serialisable"));
+    hex::encode(h.finalize())
+}
+
+pub struct NewEntry<'a> {
+    pub device_id: &'a str,
+    pub device_path: &'a str,
+    pub operation: &'a str,
+    pub method: &'a str,
+    pub mode: &'a str,
+    pub result: &'a str,
+    pub details: serde_json::Value,
+}
+
+impl AuditLog {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, AuditError> {
+        let path = path.as_ref().to_path_buf();
+        let mut last = GENESIS.to_string();
+        if path.exists() {
+            Self::verify(&path)?;
+            for line in BufReader::new(File::open(&path)?).lines() {
+                let rec: AuditRecord = serde_json::from_str(&line?)?;
+                last = rec.hash;
+            }
+        }
+        Ok(AuditLog {
+            path,
+            last_hash: last,
+        })
+    }
+
+    pub fn append(&mut self, e: NewEntry<'_>) -> Result<AuditRecord, AuditError> {
+        let mut rec = AuditRecord {
+            ts_unix_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0),
+            user: std::env::var("USER")
+                .or_else(|_| std::env::var("USERNAME"))
+                .unwrap_or_else(|_| "unknown".into()),
+            device_id: e.device_id.into(),
+            device_path: e.device_path.into(),
+            operation: e.operation.into(),
+            method: e.method.into(),
+            mode: e.mode.into(),
+            result: e.result.into(),
+            details: e.details,
+            prev_hash: self.last_hash.clone(),
+            hash: String::new(),
+        };
+        rec.hash = compute_hash(&rec);
+        let mut f = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)?;
+        writeln!(f, "{}", serde_json::to_string(&rec)?)?;
+        f.sync_all()?;
+        self.last_hash = rec.hash.clone();
+        Ok(rec)
+    }
+
+    /// Re-checks the whole chain; returns the number of records.
+    pub fn verify(path: &Path) -> Result<usize, AuditError> {
+        let mut prev = GENESIS.to_string();
+        let mut n = 0;
+        for (i, line) in BufReader::new(File::open(path)?).lines().enumerate() {
+            let rec: AuditRecord =
+                serde_json::from_str(&line?).map_err(|_| AuditError::ChainBroken(i + 1))?;
+            if rec.prev_hash != prev || compute_hash(&rec) != rec.hash {
+                return Err(AuditError::ChainBroken(i + 1));
+            }
+            prev = rec.hash;
+            n += 1;
+        }
+        Ok(n)
+    }
+}
