@@ -14,6 +14,8 @@ use voidforge_core::wipe::files::{shred_path, wipe_free_space, ShredReport};
 use voidforge_core::wipe::hw::{self, HwMethod};
 use voidforge_core::wipe::{FileTarget, Method, NullTarget, Target};
 
+mod recover_cmd;
+
 struct Args(Vec<String>);
 impl Args {
     fn flag(&self, n: &str) -> bool {
@@ -604,6 +606,7 @@ fn main() {
         }
         Some("wipe") => cmd_wipe(&a),
         Some("format") => cmd_format(&a),
+        Some("recover") | Some("image") => recover_cmd::run(&a.0),
         Some("hw-caps") => {
             let dev = resolve(
                 &a.opt("--device")

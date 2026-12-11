@@ -4,6 +4,7 @@ pub mod device;
 pub mod format;
 pub mod mock;
 pub mod platform;
+pub mod recover;
 pub mod safety;
 pub mod watch;
 pub mod wipe;
