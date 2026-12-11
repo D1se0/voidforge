@@ -37,6 +37,8 @@ pub struct FileSource {
     size: u64,
     pub path: PathBuf,
     reads: AtomicU64,
+    /// Raw Windows devices only accept sector-multiple offsets/lengths: reads are widened to this.
+    sector: u64,
 }
 
 impl FileSource {
@@ -55,11 +57,13 @@ impl FileSource {
                 }
             }
         };
+        let raw = cfg!(windows) && path.to_string_lossy().starts_with(r"\\.\");
         Ok(FileSource {
             file,
             size,
             path: path.to_path_buf(),
             reads: AtomicU64::new(0),
+            sector: if raw { 4096 } else { 0 },
         })
     }
     pub fn bytes_read(&self) -> u64 {
@@ -76,12 +80,33 @@ impl ReadOnlySource for FileSource {
             return Ok(0);
         }
         let want = buf.len().min((self.size - offset) as usize);
-        #[cfg(unix)]
-        let n = std::os::unix::fs::FileExt::read_at(&self.file, &mut buf[..want], offset)?;
-        #[cfg(windows)]
-        let n = std::os::windows::fs::FileExt::seek_read(&self.file, &mut buf[..want], offset)?;
+        if self.sector > 0 {
+            let sec = self.sector;
+            let start = offset / sec * sec;
+            let end = (offset + want as u64).div_ceil(sec) * sec;
+            let mut tmp = vec![0u8; (end - start) as usize];
+            let n = self.raw_read(&mut tmp, start)?;
+            let skip = (offset - start) as usize;
+            if n <= skip {
+                return Ok(0);
+            }
+            let got = (n - skip).min(want);
+            buf[..got].copy_from_slice(&tmp[skip..skip + got]);
+            self.reads.fetch_add(got as u64, Ordering::Relaxed);
+            return Ok(got);
+        }
+        let n = self.raw_read(&mut buf[..want], offset)?;
         self.reads.fetch_add(n as u64, Ordering::Relaxed);
         Ok(n)
+    }
+}
+
+impl FileSource {
+    fn raw_read(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+        #[cfg(unix)]
+        return std::os::unix::fs::FileExt::read_at(&self.file, buf, offset);
+        #[cfg(windows)]
+        return std::os::windows::fs::FileExt::seek_read(&self.file, buf, offset);
     }
 }
 

@@ -40,8 +40,16 @@ fn mounts_of(path: &Path) -> Vec<String> {
 
 fn open_source(a: &[String]) -> FileSource {
     let s = opt(a, "--source").unwrap_or_else(|| die("--source is required"));
+    // Raw Windows devices cannot be sized with seek(): take the size from device enumeration.
     #[cfg(windows)]
-    let size = opt(a, "--size").and_then(|v| v.parse().ok());
+    let size = opt(a, "--size").and_then(|v| v.parse().ok()).or_else(|| {
+        system_provider()
+            .list()
+            .ok()?
+            .into_iter()
+            .find(|d| d.path.eq_ignore_ascii_case(&s))
+            .map(|d| d.size_bytes)
+    });
     #[cfg(not(windows))]
     let size = None;
     FileSource::open(Path::new(&s), size)
