@@ -4,3 +4,25 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[lib]
+name = "voidforge_helper"
+path = "src/lib.rs"
+
+[[bin]]
+name = "voidforge-helper"
+path = "src/main.rs"
+
+[dependencies]
+voidforge-core = { path = "../core" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+getrandom = "0.3"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+proptest.workspace = true

@@ -35,3 +35,12 @@
 - CIERRE Fase 5: Linux 40/40 (incl. /dev/sdb), Windows 13/13 mas la comprobacion de destino verificada a mano tras ciclo offline/online (Disk 1, NTFS 1 GiB, lectura cruda \\.\PHYSICALDRIVE1): borrado logico recall 100% / precision 0.91, quick-format 90% / 0.90, SHA-256 del disco identico antes/despues.
 - Bug de seguridad hallado por la prueba Windows: `extract` creaba el destino ANTES de comprobar que no estaba en el origen (ahora se comprueba primero con el ancestro existente; test de regresion). En Windows `canonicalize` falla con \\.\PHYSICALDRIVE: se usa la ruta tal cual.
 - Limites: escaneo profundo de disco completo por lectura cruda en la VM es lento (20 GB > 50 min): usar `--size`/particiones. Particion con FS desconocido (MSR) se omite sin aviso.
+
+## Fase 6 — helper privilegiado + IPC (rama phase/6-helper-ipc) — COMPLETA
+
+- Protocolo `core::ipc::protocol` (JSONL, esquema estricto, validadores) + crate `voidforge-helper` (servidor, jobs, transportes Unix socket / TCP loopback, cliente `call`, `audit-verify`).
+- Guard endurecido: solo `Caller::Cli` puede usar el override; test de regresion `helper_can_never_override_system_disk`.
+- Confirmacion en dos pasos aplicada en el servidor (prepare/execute, TTL, retardo minimo, token de un solo uso, huella del dispositivo).
+- Tests: 18 de servidor (mock + disco-fichero real), 10 de protocolo (proptest + 200k mutaciones), clippy/fmt limpios; cargo-fuzz 45 s por target (2,3 M y 7,2 M ejecuciones, sin fallos).
+- Integracion Linux `tests/integration/linux/phase6.sh`: 32/32 (peercred, token, sistema rechazado, wipe/format/recuperacion por IPC en loop, confinamiento de rutas, abuso). Windows `phase6.sh`: 10/10 (wipe real de Disk 1 por IPC + SHA-256 independiente todo ceros).
+- Limites: en Windows el canal es TCP loopback + token (mas debil que peercred); polkit/UAC de arranque del helper se resuelve en la fase 7/9.

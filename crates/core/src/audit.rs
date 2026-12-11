@@ -92,10 +92,14 @@ impl AuditLog {
             hash: String::new(),
         };
         rec.hash = compute_hash(&rec);
-        let mut f = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)?;
+        let mut oo = OpenOptions::new();
+        oo.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            oo.mode(0o600); // the log is evidence: only its owner (the helper / root) reads it
+        }
+        let mut f = oo.open(&self.path)?;
         writeln!(f, "{}", serde_json::to_string(&rec)?)?;
         f.sync_all()?;
         self.last_hash = rec.hash.clone();

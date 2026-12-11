@@ -49,7 +49,7 @@ pub struct SafetyConfig {
     pub allow_destructive: bool,
     /// `Some(list)` = test mode: only these ids/paths are accepted.
     pub test_devices: Option<Vec<String>>,
-    /// Engine-level override for system disks (`--i-know-what-im-doing`). Ignored for [`Caller::Gui`].
+    /// Engine-level override for system disks (`--i-know-what-im-doing`). Honoured for [`Caller::Cli`] only.
     pub override_system: bool,
     /// CLI only: skip typed confirmation (`--yes`).
     pub cli_assume_yes: bool,
@@ -168,7 +168,8 @@ impl Guard {
 
         let reasons = dev.protection_reasons();
         if !reasons.is_empty() {
-            let can_override = self.cfg.override_system && caller != Caller::Gui;
+            // Only the CLI (a human at a terminal) may override; the GUI and the privileged helper never can.
+            let can_override = self.cfg.override_system && caller == Caller::Cli;
             if !can_override {
                 return Err(SafetyError::Protected {
                     id: dev.id.clone(),

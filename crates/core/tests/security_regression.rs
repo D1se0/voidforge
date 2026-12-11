@@ -52,6 +52,15 @@ fn gui_can_never_override_system_disk() {
 }
 
 #[test]
+fn helper_can_never_override_system_disk() {
+    let dev = system_disk();
+    for op in DESTRUCTIVE {
+        let r = guard(true, None, true).authorize(&dev, op, Caller::Helper, &ack(&dev.id));
+        assert!(matches!(r, Err(SafetyError::Protected { .. })));
+    }
+}
+
+#[test]
 fn engine_override_works_for_cli_only() {
     let dev = system_disk();
     let r = guard(true, None, true).authorize(&dev, Operation::Wipe, Caller::Cli, &ack(&dev.id));
