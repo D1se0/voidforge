@@ -4,42 +4,21 @@
   PASS: cmp: 100% of sectors are 0x00
   PASS: sha256sum(device) == tool's final hash
   PASS: direct I/O active
-    avg MB/s: 546
+    avg MB/s: 529
 [B] DoD (3 passes) and Gutmann (35) with verification of every pass
   PASS: DoD: checked = 3 x size
   PASS: DoD: status Completed, verification ok
   PASS: Gutmann: 35 passes, all verified
 [C] kill -9 mid-wipe, then resume from checkpoint
-tests/integration/linux/phase3.sh: line 52: 49174 Killed                  sudo pkill -9 -f "voidforge wipe"
+tests/integration/linux/phase3.sh: line 52: 51731 Killed                  sudo pkill -9 -f "voidforge wipe"
   PASS: checkpoint survived the kill
-    checkpoint: bytes_done=671088640
+    checkpoint: bytes_done=738197504
   PASS: device only partially wiped before resume
   PASS: resumed run Completed
   PASS: after resume: 100% zero (cmp)
   PASS: checkpoint removed on success
 [D] SIGINT = safe cancel (exit 4 + checkpoint), resume finishes
-  FAIL: cancel exit code 4
-  FAIL: report says Cancelled
-  PASS: resume after cancel: zero (cmp)
-[E] system disk is untouchable (dry-run + real, with every override flag)
-  FAIL: system disk not rejected
-  FAIL: release unlocked system disk
-  FAIL: SYSTEM DISK ACCEPTED
-[F] free-space wipe and shredder on a mounted ext4 loop
-    deleted-but-recoverable marker count before: 1
-  PASS: free-space wrote data
-  PASS: existing file untouched
-  PASS: filler files cleaned up
-  FAIL: deleted secret no longer in raw device (1 -> 1)
-  PASS: shredded file is gone
-  PASS: shredded content not in raw device
-[G] hardware: TRIM/discard works on loop; ATA/NVMe reported unavailable with a reason
-  PASS: discard capability detected
-  PASS: ATA secure erase marked unsupported with reason
-  PASS: blkdiscard leaves zeros (cmp)
-  SKIP (requires real hardware): ATA Secure Erase, NVMe Sanitize/Format
-14 records
-  PASS: audit chain intact
-
-RESULT: 23 passed, 6 failed
-rc=1
+  PASS: cancel exit code 4
+  PASS: report says Cancelled
+tests/integration/linux/phase3.sh: line 69: syntax error near unexpected token `('
+tests/integration/linux/phase3.sh: line 69: `after cancel completes" "[ \"\$(echo '$OUT' | jq_ 'd[\"report\"][\"status\"]')\" = Completed ]"'

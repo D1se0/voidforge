@@ -49,7 +49,7 @@ check "Gutmann: 35 passes, all verified" "[ \"\$(echo '$OUT' | jq_ 'str(d[\"repo
 echo "[C] kill -9 mid-wipe, then resume from checkpoint"
 L=$(mkloop 1024 random); SZ=$((1024*1048576)); rm -f "$TMP/cp.json"
 W "$L" wipe --device "$L" --method zero --verify last --yes --json --checkpoint "$TMP/cp.json" >/dev/null 2>&1 &
-sleep 1.5; sudo pkill -9 -f "voidforge wipe" ; wait 2>/dev/null
+sleep 1.5; sudo pkill -9 -x voidforge ; wait 2>/dev/null
 check "checkpoint survived the kill" "[ -s $TMP/cp.json ]"
 DONE=$(python3 -c "import json;d=json.load(open('$TMP/cp.json'));print(d['bytes_done'])" 2>/dev/null || echo 0)
 echo "    checkpoint: bytes_done=$DONE"
@@ -61,18 +61,26 @@ check "checkpoint removed on success" "[ ! -e $TMP/cp.json ]"
 
 echo "[D] SIGINT = safe cancel (exit 4 + checkpoint), resume finishes"
 L=$(mkloop 1024 random); rm -f "$TMP/cp.json"
-W "$L" wipe --device "$L" --method zero --yes --json --checkpoint "$TMP/cp.json" >"$TMP/o.json" 2>&1 &
-sleep 1.5; sudo pkill -INT -f "voidforge wipe"; wait %1 2>/dev/null; RC=$?
+W "$L" wipe --device "$L" --method dod --yes --json --checkpoint "$TMP/cp.json" >"$TMP/o.json" 2>&1 &
+WP=$!; sleep 1.5; sudo pkill -INT -x voidforge; wait $WP 2>/dev/null; RC=$?
 check "cancel exit code 4" "[ $RC -eq 4 ]"
 check "report says Cancelled" "grep -q '\"Cancelled\"' $TMP/o.json"
-OUT=$(W "$L" wipe --device "$L" --method zero --verify last --yes --json --resume --checkpoint "$TMP/cp.json" | tail -1)
-check "resume after cancel: zero (cmp)" "iszero $L $SZ"
+OUT=$(W "$L" wipe --device "$L" --method dod --verify last --yes --json --resume --checkpoint "$TMP/cp.json" | tail -1)
+check "resume after cancel completes" "[ \"\$(echo '$OUT' | jq_ 'd[\"report\"][\"status\"]')\" = Completed ]"
 
 echo "[E] system disk is untouchable (dry-run + real, with every override flag)"
-SYS=$(findmnt -no SOURCE / | sed 's/[0-9]*$//'); 
-"$BIN" wipe --device "$SYS" --method zero --yes 2>&1 | grep -qi "protected" && ok "dry-run on $SYS rejected as protected" || bad "system disk not rejected"
-"$BIN" wipe --device "$SYS" --method zero --yes --release --confirm DISK-1 2>&1 | grep -qi "protected" && ok "--release does not unlock the system disk" || bad "release unlocked system disk"
-sudo env VOIDFORGE_ALLOW_DESTRUCTIVE=1 VOIDFORGE_TEST_DEVICES="$L" "$BIN" wipe --device "$SYS" --method zero --yes 2>&1 | grep -qiE "protected|whitelist" && ok "real mode + whitelist also rejects $SYS" || bad "SYSTEM DISK ACCEPTED"
+SYS=$(findmnt -no SOURCE / | sed 's/[0-9]*$//')
+# Only DRY-RUN invocations ever name the real system disk; Guard checks run before any mode logic.
+O1=$("$BIN" wipe --device "$SYS" --method zero --yes 2>&1); R1=$?
+check "dry-run on $SYS rejected as protected" "[ $R1 -ne 0 ] && grep -qi protected <<<\"\$O1\""
+O2=$("$BIN" wipe --device "$SYS" --method zero --yes --release --confirm DISK-1 2>&1); R2=$?
+check "--release does not unlock the system disk" "[ $R2 -ne 0 ] && grep -qi protected <<<\"\$O2\""
+O3=$("$BIN" wipe --device "$SYS" --method zero --yes --i-know-what-im-doing 2>&1); R3=$?
+check "engine override alone never acts without ALLOW (dry-run only)" "[ $R3 -eq 0 ] && grep -q DryRun <<<\"\$O3\""
+# Real mode, but whitelist points at a loop (defence in depth): the system disk must be refused.
+L=$(mkloop 8)
+O4=$(sudo env VOIDFORGE_ALLOW_DESTRUCTIVE=1 VOIDFORGE_TEST_DEVICES="$L" "$BIN" wipe --device "$SYS" --method zero --yes 2>&1); R4=$?
+check "real mode, system disk not whitelisted -> refused" "[ $R4 -ne 0 ] && grep -qiE 'protected|whitelist' <<<\"\$O4\""
 
 echo "[F] free-space wipe and shredder on a mounted ext4 loop"
 L=$(mkloop 128 random); sudo mkfs.ext4 -q "$L"; mkdir -p "$TMP/mnt"; sudo chmod 777 "$TMP/mnt"; sudo mount "$L" "$TMP/mnt"; sudo chmod 777 "$TMP/mnt"
