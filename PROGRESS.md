@@ -50,3 +50,9 @@
 - `app/`: Tauri 2 + React + TS + Vite + Tailwind + Framer Motion; relay sin privilegios (`app/src-tauri`) hacia el helper; asistente con confirmacion multipaso, mapa de calor en vivo, ES/EN, Storybook (7 historias), capturas en `docs/screenshots` (11).
 - Pruebas: 7 vitest (flujo completo con helper simulado, cuenta atras cancelable, frases de confirmacion), axe-core WCAG A/AA: 0 violaciones en 5 pantallas, `phase7.sh`: binario Tauri real + helper real bajo Xvfb 4/4 (mostro un bug real de renderizado de motivos de proteccion, corregido).
 - Limites: la GUI en Windows no se ha ejecutado en la VM (solo Linux/Xvfb); el arranque con privilegios (pkexec/UAC) del helper desde la GUI queda para la fase 9.
+
+## Fase 8 — integracion completa (rama phase/8-integration) — COMPLETA
+
+- `tests/run-all.sh` ejecuta todo (fmt, clippy, tests, GUI, a11y, Linux fases 2-7, Windows fases 2-6). Resultado y limites en `TEST_REPORT.md`.
+- GUI cross-compilada ejecutada en la VM de Windows contra el helper real (captura 12).
+- Scripts nuevos: `phase8-dest.sh`, `phase8-gui.sh`, `gui-session.ps1`, `dismiss-dialogs.ps1`.

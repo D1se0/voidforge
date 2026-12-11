@@ -55,7 +55,7 @@ scenario delete 0.90
 scenario qformat 0.0   # Windows may TRIM on quick format: result is reported, not asserted
 echo "--- destination on the source disk is refused"
 R "powershell -NoProfile -Command \"Get-Disk -Number $WIN_TEST_DISK | Set-Disk -IsOffline ([bool]0)\"" >/dev/null 2>&1
-for i in $(seq 1 20); do R "if exist ${L}:\\ (echo UP)" | grep -q UP && break; sleep 2; done   # wait for the volume to come back
+for i in $(seq 1 30); do L=$(R "powershell -NoProfile -Command \"(Get-Partition -DiskNumber $WIN_TEST_DISK | Where-Object DriveLetter | Select-Object -First 1).DriveLetter\"" | tr -d '\r\n\000 '); [ -n "$L" ] && break; sleep 2; done   # wait for the volume (and its letter) to come back
 R "$EXE recover extract --source $DEV --session C:\\voidforge\\s-delete.json --size $AREA --dest ${L}:\\out" 2>&1 | grep -qi "refused" && ok "destination on the source disk refused" || bad "extract to source volume was not refused"
 R "if exist ${L}:\\out (echo CREATED) else (echo NOT-CREATED)" | grep -q NOT-CREATED && ok "refusal left nothing on the source volume" || bad "refused extract created a folder on the source"
 echo; echo "windows phase5: $PASS passed, $FAILN failed"

@@ -123,7 +123,7 @@ if [ -n "${RUN_SDB:-}" ] || [ -n "${ONLY_SDB:-}" ]; then
   echo "    $(echo "$OUT" | jq_ '"status=%s MB/s=%d direct=%s"%(d["report"]["status"],d["report"]["avg_mb_per_s"],d["report"]["direct_io"])')"
   check "sdb: cmp 100% zero ($SZB bytes)" "iszero $DEV $SZB"
 fi
-check "audit chain intact" "python3 - <<PY
+check "audit chain intact" "sudo python3 - <<PY
 import json,hashlib
 prev='0'*64;n=0
 for l in open('$TMP/audit.jsonl'):

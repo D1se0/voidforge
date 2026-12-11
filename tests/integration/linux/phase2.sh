@@ -3,7 +3,7 @@
 # Only touches a temporary image file + its own loop device.
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
-BIN=${BIN:-target/debug/voidforge}
+BIN=${BIN:-target/release/voidforge}
 TMP=$(mktemp -d -p "${WORKDIR:-${TMPDIR:-/tmp}}"); LOOP=""; sudo chmod 777 "$TMP"
 cleanup() { [ -n "$LOOP" ] && sudo losetup -d "$LOOP" || true; sudo rm -rf "$TMP"; }
 trap cleanup EXIT
