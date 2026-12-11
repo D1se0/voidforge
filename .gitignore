@@ -23,3 +23,4 @@ dist/
 site/node_modules
 site/dist
 site/shots/
+voidforge-audit.jsonl
