@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=VoidForge
+Comment=Secure wipe, format and data recovery
+Exec=voidforge-gui
+Icon=voidforge
+Terminal=false
+Categories=System;Utility;

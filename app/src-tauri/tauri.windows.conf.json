@@ -1,0 +1,10 @@
+{
+  "bundle": {
+    "resources": {
+      "../../target/x86_64-pc-windows-gnu/release/voidforge-helper.exe": "voidforge-helper.exe",
+      "../../target/x86_64-pc-windows-gnu/release/voidforge.exe": "voidforge.exe",
+      "target/x86_64-pc-windows-gnu/release/WebView2Loader.dll": "WebView2Loader.dll"
+    },
+    "windows": { "nsis": { "installMode": "perMachine" } }
+  }
+}

@@ -2,6 +2,9 @@
 # Phase 7 DoD (Linux): the real Tauri binary (unprivileged) talks to a real helper (dry-run, loopback TCP) under Xvfb;
 # a screenshot of the window proves the relay + token injection + device listing work end to end.
 set -uo pipefail
+# GTK refuses to start when uid != euid (happens in some sandboxed shells): run the GUI as the plain desktop user
+U=$(stat -c %u "$HOME"); G=$(stat -c %g "$HOME")
+ASUSER=""; [ "$(id -u)" != "$U" ] && ASUSER="setpriv --reuid=$U --regid=$G --clear-groups"
 cd "$(dirname "$0")/../../.."
 # build: (cd app && npm run build) && (cd app/src-tauri && cargo build --release --features custom-protocol)
 GUI=${GUI:-$PWD/app/src-tauri/target/release/voidforge-gui}; H=${H:-$PWD/target/release/voidforge-helper}
@@ -16,7 +19,7 @@ ADDR=$(sed -n 's/^LISTENING tcp://p' "$W/h.out"); [ -n "$ADDR" ] && ok "helper l
 export VOIDFORGE_HELPER_ADDR=$ADDR VOIDFORGE_HELPER_TOKEN_FILE=$W/token
 DISP=:$((90 + RANDOM % 9))
 Xvfb $DISP -screen 0 1280x800x24 >/dev/null 2>&1 & XP=$!; sleep 2
-DISPLAY=$DISP "$GUI" > "$W/gui.log" 2>&1 & GP=$!
+if [ -n "$ASUSER" ]; then sudo chown "$U:$G" "$W/token"; sudo env HOME=$HOME DISPLAY=$DISP VOIDFORGE_HELPER_ADDR=$ADDR VOIDFORGE_HELPER_TOKEN_FILE=$W/token $ASUSER "$GUI" > "$W/gui.log" 2>&1 & GP=$!; else DISPLAY=$DISP "$GUI" > "$W/gui.log" 2>&1 & GP=$!; fi
 sleep 9
 DISPLAY=$DISP import -window root "$W/shot.png" 2>> "$W/gui.log"
 kill $GP $XP 2>/dev/null; wait $GP $XP 2>/dev/null; GP=""

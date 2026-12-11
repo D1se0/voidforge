@@ -62,3 +62,14 @@ Source integrity: SHA-256 of the source identical before and after recovery in e
 - Privilege elevation of the helper from the GUI (pkexec / UAC) is not implemented yet (phase 9).
 - Windows deep scan of a whole 20 GB raw disk takes > 50 min on the VM; tests use `--size`.
 - Overwrite-based erasure cannot guarantee destruction on SSDs with wear levelling / over-provisioning; the tool says so in certificates and docs.
+
+## Phase 9 additions (packaging)
+
+| Check | Result |
+|---|---|
+| Linux `phase9.sh`: .deb layout/deps, polkit policy bound to helper, GUI without config launches helper via pkexec (shim), dry-run default, per-user socket, token not on cmdline, audit entry | **13/13** |
+| Windows `phase9.sh`: silent install of NSIS setup on the VM, files + WebView2Loader, uninstall registry entry, installed helper token-file/announce-file launch, GUI on desktop, silent uninstall | **11/11** |
+| Re-run after 1.0.0 bump: unit tests 113/113, clippy clean, Linux phase6 32/32, phase7 4/4 | pass |
+
+Bugs found: helper panicked on invalid stdout when started hidden/elevated (fixed: announce file first, no panics on stdout); `id -u` returned the
+effective uid (relay now reads the real uid and refuses to run as root); NSIS wrote the uninstall key to the 32-bit registry view (fixed).

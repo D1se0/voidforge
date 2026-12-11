@@ -56,3 +56,8 @@
 - `tests/run-all.sh` ejecuta todo (fmt, clippy, tests, GUI, a11y, Linux fases 2-7, Windows fases 2-6). Resultado y limites en `TEST_REPORT.md`.
 - GUI cross-compilada ejecutada en la VM de Windows contra el helper real (captura 12).
 - Scripts nuevos: `phase8-dest.sh`, `phase8-gui.sh`, `gui-session.ps1`, `dismiss-dialogs.ps1`.
+
+## Fase 9 — empaquetado y v1.0.0 (rama phase/9-packaging) — COMPLETA
+
+- `.deb` (build-deb.sh) e instalador NSIS (voidforge.nsi), politica polkit, elevacion del helper desde la GUI (pkexec / UAC), USER_GUIDE.md, README.md, PACKAGING.md, version 1.0.0, tag `v1.0.0`.
+- Pruebas: Linux phase9 13/13, Windows phase9 11/11 (instalacion/desinstalacion silenciosa en la VM). Limites: sin AppImage/MSI, instaladores sin firmar, el prompt real de pkexec/UAC no se ejercito.

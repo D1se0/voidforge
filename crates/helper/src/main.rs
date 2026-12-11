@@ -37,15 +37,41 @@ fn serve(a: &[String]) {
         libc::umask(0o077); // audit log, checkpoints: root only; outputs are explicitly handed to the user
     }
     // The token arrives on stdin (never argv/env: those are readable by other local users).
+    // --token-file F: used when stdin is not available (Windows UAC elevation); the file is read once and deleted.
     let mut token = String::new();
-    BufReader::new(std::io::stdin().take(1024))
-        .read_line(&mut token)
-        .ok();
+    if let Some(f) = opt(a, "--token-file") {
+        token = std::fs::read_to_string(&f)
+            .unwrap_or_else(|e| die(&format!("cannot read token file: {e}")));
+        let _ = std::fs::remove_file(&f);
+    } else {
+        BufReader::new(std::io::stdin().take(1024))
+            .read_line(&mut token)
+            .ok();
+    }
     let token = token.trim().to_string();
-    // The destructive-mode switch is read from the helper's own environment (root / pkexec), not from the client.
+    // Real mode is opt-in per launch (pkexec/UAC strip the environment): default stays dry-run.
+    if a.iter().any(|x| x == "--allow-destructive") {
+        std::env::set_var("VOIDFORGE_ALLOW_DESTRUCTIVE", "1");
+    }
+    if let Some(l) = opt(a, "--test-devices") {
+        std::env::set_var("VOIDFORGE_TEST_DEVICES", l);
+    }
+    let announce = opt(a, "--announce-file");
+    let say = move |line: String| {
+        // a hidden/elevated process may have no valid stdout: never panic on it, and write the announce file first
+        if let Some(f) = &announce {
+            let _ = std::fs::write(f, format!("{line}\n"));
+        }
+        let mut out = std::io::stdout();
+        let _ = writeln!(out, "{line}");
+        let _ = out.flush();
+    }; // The destructive-mode switch is read from the helper's own environment (root / pkexec), not from the client.
     let safety = SafetyConfig::from_env();
     let audit =
         PathBuf::from(opt(a, "--audit-log").unwrap_or_else(|| die("--audit-log is required")));
+    if let Some(parent) = audit.parent().filter(|p| !p.as_os_str().is_empty()) {
+        let _ = std::fs::create_dir_all(parent); // e.g. /var/log/voidforge (root-only thanks to umask 077)
+    }
     let ckpt =
         PathBuf::from(opt(a, "--checkpoint-dir").unwrap_or_else(|| "voidforge-checkpoints".into()));
     let mut cfg = HelperConfig::new(safety, audit, token, ckpt);
@@ -80,13 +106,15 @@ fn serve(a: &[String]) {
     if let Some(sock) = opt(a, "--socket") {
         let uid = uid.unwrap_or_else(|| die("--uid is required with --socket"));
         let p = PathBuf::from(&sock);
-        voidforge_helper::transport::serve_unix(sh, &p, uid, || println!("LISTENING unix:{sock}"))
-            .unwrap_or_else(|e| die(&e.to_string()));
+        voidforge_helper::transport::serve_unix(sh, &p, uid, || {
+            say(format!("LISTENING unix:{sock}"))
+        })
+        .unwrap_or_else(|e| die(&e.to_string()));
         return;
     }
     let _ = uid;
     voidforge_helper::transport::serve_tcp(sh, |addr| {
-        println!("LISTENING tcp:{addr}");
+        say(format!("LISTENING tcp:{addr}"));
         let _ = std::io::stdout().flush();
     })
     .unwrap_or_else(|e| die(&e.to_string()));
