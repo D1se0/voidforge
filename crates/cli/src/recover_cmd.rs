@@ -25,10 +25,12 @@ fn die(m: &str) -> ! {
 }
 
 fn mounts_of(path: &Path) -> Vec<String> {
-    let want = path
-        .canonicalize()
-        .ok()
-        .map(|p| p.to_string_lossy().into_owned());
+    let want = Some(
+        path.canonicalize()
+            .unwrap_or_else(|_| path.to_path_buf())
+            .to_string_lossy()
+            .into_owned(),
+    );
     let Ok(devs) = system_provider().list() else {
         return vec![];
     };
@@ -40,9 +42,11 @@ fn mounts_of(path: &Path) -> Vec<String> {
 
 fn open_source(a: &[String]) -> FileSource {
     let s = opt(a, "--source").unwrap_or_else(|| die("--source is required"));
+    // `--size N` limits the examined area to the first N bytes (read-only either way).
     // Raw Windows devices cannot be sized with seek(): take the size from device enumeration.
+    let size: Option<u64> = opt(a, "--size").and_then(|v| v.parse().ok());
     #[cfg(windows)]
-    let size = opt(a, "--size").and_then(|v| v.parse().ok()).or_else(|| {
+    let size = size.or_else(|| {
         system_provider()
             .list()
             .ok()?
@@ -50,8 +54,6 @@ fn open_source(a: &[String]) -> FileSource {
             .find(|d| d.path.eq_ignore_ascii_case(&s))
             .map(|d| d.size_bytes)
     });
-    #[cfg(not(windows))]
-    let size = None;
     FileSource::open(Path::new(&s), size)
         .unwrap_or_else(|e| die(&format!("cannot open {s} read-only: {e}")))
 }
@@ -190,9 +192,10 @@ pub fn run(args: &[String]) {
             ))
             .unwrap_or_else(|e| die(&e.to_string()));
             let dest = PathBuf::from(opt(a, "--dest").unwrap_or_else(|| die("--dest is required")));
-            std::fs::create_dir_all(&dest).unwrap_or_else(|e| die(&e.to_string()));
+            // check BEFORE creating anything: a refused destination must leave no trace on the source
             check_destination(&src.path, &dest, &mounts_of(&src.path))
                 .unwrap_or_else(|e| die(&e.to_string()));
+            std::fs::create_dir_all(&dest).unwrap_or_else(|e| die(&e.to_string()));
             let minq: u8 = opt(a, "--min-quality")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(0);

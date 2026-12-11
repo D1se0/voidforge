@@ -141,7 +141,7 @@ pub fn run_scan(
                 }
             }
         }
-        for p in &parts {
+        for p in parts.iter().filter(|p| p.fs != "unknown") {
             let sz = if p.size == 0 {
                 src.size() - p.start
             } else {

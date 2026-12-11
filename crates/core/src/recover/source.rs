@@ -154,12 +154,36 @@ pub fn check_destination(
     source_mounts: &[String],
 ) -> Result<(), RecoverError> {
     let refuse = |m: String| Err(RecoverError::Refused(m));
-    let dest = dest_dir
+    // The destination may not exist yet (and must not be created before this check passes):
+    // resolve its deepest existing ancestor and re-attach the missing tail.
+    let mut existing = dest_dir.to_path_buf();
+    let mut tail: Vec<std::ffi::OsString> = vec![];
+    while !existing.exists() {
+        match (
+            existing.file_name().map(|n| n.to_os_string()),
+            existing.parent().map(|p| p.to_path_buf()),
+        ) {
+            (Some(n), Some(p)) => {
+                tail.push(n);
+                existing = if p.as_os_str().is_empty() {
+                    PathBuf::from(".")
+                } else {
+                    p
+                };
+            }
+            _ => break,
+        }
+    }
+    let mut dest = existing
         .canonicalize()
         .map_err(|e| RecoverError::Io(format!("destination {}: {e}", dest_dir.display())))?;
+    for t in tail.into_iter().rev() {
+        dest.push(t);
+    }
+    // Raw devices (`\\.\PHYSICALDRIVE1`, `/dev/sdb`) cannot always be canonicalised: use them as given.
     let src = source
         .canonicalize()
-        .map_err(|e| RecoverError::Io(format!("source {}: {e}", source.display())))?;
+        .unwrap_or_else(|_| source.to_path_buf());
     if dest == src || dest.starts_with(&src) {
         return refuse("destination is inside the source".into());
     }
@@ -180,7 +204,7 @@ pub fn check_destination(
     {
         use std::os::unix::fs::MetadataExt;
         let sm = std::fs::metadata(&src)?;
-        let dm = std::fs::metadata(&dest)?;
+        let dm = std::fs::metadata(&existing)?;
         // Block device source: its rdev must differ from the device holding the destination.
         if sm.rdev() != 0 && sm.rdev() == dm.dev() {
             return refuse("destination is on the source device".into());

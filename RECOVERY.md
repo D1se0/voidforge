@@ -46,3 +46,5 @@ the data was compressed (NTFS), or the metadata copy is old.
 * FAT/exFAT deleted files lose their cluster chain: fragmented ones can only be reassembled by deep scan (JPEG/MP3).
 * Formats without an internal length (txt, tar without markers, raw) cannot be carved; fragmented files other than JPEG/MP3 are not reassembled; more than two fragments are not.
 * NTFS compressed/encrypted files are returned raw.
+
+* `--size N` limits the examined/hashed area to the first N bytes. Deep scans of whole raw Windows disks are slow (≈20 GB took >50 min in the test VM); scope them with `--size` or scan an image.

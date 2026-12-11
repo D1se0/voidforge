@@ -316,6 +316,13 @@ fn destination_on_source_is_refused() {
     // mounted source: destination below one of its mount points
     assert!(check_destination(&img, &inside, &[d.path().to_string_lossy().into_owned()]).is_err());
     assert!(check_destination(&img, &inside, &["[SWAP]".into(), String::new()]).is_ok());
+    // refusal must not create anything, even for a not-yet-existing nested destination
+    let nested = inside.join("a/b/c");
+    assert!(check_destination(&img, &nested, &[d.path().to_string_lossy().into_owned()]).is_err());
+    assert!(!inside.join("a").exists());
+    // a not-yet-existing destination elsewhere is fine
+    let other = tempfile::tempdir().unwrap();
+    assert!(check_destination(&img, &other.path().join("new/dir"), &[]).is_ok());
     // destination being the source itself
     assert!(check_destination(&img, &img, &[]).is_err());
 }
