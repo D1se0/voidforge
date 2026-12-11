@@ -311,7 +311,7 @@ impl<T: Target> Target for FaultyTarget<T> {
                         }
                         *r -= 1;
                     }
-                    return Err(io::Error::from_raw_os_error(5)); // EIO
+                    return Err(io::Error::other("injected I/O error")); // platform-neutral: raw errno 5 is ACCESS_DENIED (fatal) on Windows
                 }
                 Fault::DisconnectAfter(n) if self.written >= *n => {
                     return Err(io::Error::new(
