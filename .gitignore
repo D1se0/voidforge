@@ -11,3 +11,10 @@ dist/
 fuzz/target
 fuzz/corpus
 fuzz/artifacts
+app/storybook-static
+app/src-tauri/target
+app/src-tauri/gen
+.npm.log
+.sb.log
+.tauri.log
+*.log

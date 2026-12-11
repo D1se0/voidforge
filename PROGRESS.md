@@ -44,3 +44,9 @@
 - Tests: 18 de servidor (mock + disco-fichero real), 10 de protocolo (proptest + 200k mutaciones), clippy/fmt limpios; cargo-fuzz 45 s por target (2,3 M y 7,2 M ejecuciones, sin fallos).
 - Integracion Linux `tests/integration/linux/phase6.sh`: 32/32 (peercred, token, sistema rechazado, wipe/format/recuperacion por IPC en loop, confinamiento de rutas, abuso). Windows `phase6.sh`: 10/10 (wipe real de Disk 1 por IPC + SHA-256 independiente todo ceros).
 - Limites: en Windows el canal es TCP loopback + token (mas debil que peercred); polkit/UAC de arranque del helper se resuelve en la fase 7/9.
+
+## Fase 7 — GUI (rama phase/7-gui) — COMPLETA (build de instaladores: fase 9)
+
+- `app/`: Tauri 2 + React + TS + Vite + Tailwind + Framer Motion; relay sin privilegios (`app/src-tauri`) hacia el helper; asistente con confirmacion multipaso, mapa de calor en vivo, ES/EN, Storybook (7 historias), capturas en `docs/screenshots` (11).
+- Pruebas: 7 vitest (flujo completo con helper simulado, cuenta atras cancelable, frases de confirmacion), axe-core WCAG A/AA: 0 violaciones en 5 pantallas, `phase7.sh`: binario Tauri real + helper real bajo Xvfb 4/4 (mostro un bug real de renderizado de motivos de proteccion, corregido).
+- Limites: la GUI en Windows no se ha ejecutado en la VM (solo Linux/Xvfb); el arranque con privilegios (pkexec/UAC) del helper desde la GUI queda para la fase 9.
