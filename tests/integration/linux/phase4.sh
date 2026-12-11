@@ -96,11 +96,11 @@ detach "$L"
 echo "[C] full format zero-fills the whole device first"
 L=$(mkloop 256 random)
 F "$L" --table gpt --part ext4:100:full --full >/dev/null 2>&1; settle
-TAILMB=100; sudo cmp -n $((TAILMB*1048576)) <(sudo dd if="$L" bs=1M skip=140 count=$TAILMB status=none) /dev/zero >/dev/null 2>&1 && ok "unused tail is all zero after --full" || bad "tail not zero after --full"
+TAILMB=100; sudo dd if="$L" bs=1M skip=140 count=$TAILMB status=none | cmp -n $((TAILMB*1048576)) - /dev/zero >/dev/null 2>&1 && ok "unused tail is all zero after --full" || bad "tail not zero after --full"
 fsck_ok ext4 "${L}p1" && ok "full-format fs ok" || bad "full-format fs"
 detach "$L"
 L=$(mkloop 256 random); H1=$(sudo head -c 8388608 "$L" | sha256sum)
-F "$L" --table gpt --part ext4:100:q >/dev/null 2>&1; H2=$(sudo dd if="$L" bs=1M skip=200 count=40 status=none | sha256sum); H3=$(sudo cmp -n 41943040 <(sudo dd if="$L" bs=1M skip=200 count=40 status=none) /dev/zero >/dev/null 2>&1 && echo zero || echo data)
+F "$L" --table gpt --part ext4:100:q >/dev/null 2>&1; H2=$(sudo dd if="$L" bs=1M skip=200 count=40 status=none | sha256sum); H3=$(sudo dd if="$L" bs=1M skip=200 count=40 status=none | cmp -n 41943040 - /dev/zero >/dev/null 2>&1 && echo zero || echo data)
 [ "$H3" = data ] && ok "quick format leaves old data (as designed)" || bad "quick format should not zero the device"
 detach "$L"
 
@@ -116,7 +116,10 @@ O=$(F "$L" --template windows-disk 2>&1); RC=$?
 O=$(F "$L" --template windows-disk --release 2>&1); RC=$?
 [ $RC -eq 0 ] && settle && [ "$(blk "${L}p1" TYPE)" = ntfs ] && ok "--release unmounts then formats" || bad "release flow failed: $O"
 detach "$L"
-O=$(F "$L" --table mbr --part ext4:5000:x 2>&1); [ $? -ne 0 ] && ok "oversized plan rejected before touching anything" || bad "oversized plan accepted"
+L=$(mkloop 128); F "$L" --template linux-disk >/dev/null 2>&1; settle; sudo mount "${L}p1" "$TMP/mnt"
+O=$(F "$L" --table mbr --part ext4:5000:x --release 2>&1); RC=$?
+[ $RC -ne 0 ] && mountpoint -q "$TMP/mnt" && ok "invalid plan + --release: rejected BEFORE unmounting anything" || bad "invalid plan unmounted/changed the device"
+sudo umount "$TMP/mnt"; detach "$L"
 L=$(mkloop 128); O=$(F "$L" --table gpt --part "ext4:50:a;rm -rf /" 2>&1); [ $? -ne 0 ] && grep -qi "invalid" <<<"$O" && ok "malicious label rejected" || bad "malicious label not rejected"
 detach "$L"
 echo "audit: $(python3 -c "

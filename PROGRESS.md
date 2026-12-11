@@ -21,6 +21,8 @@
 - Nota: el clasificador del modo auto bloquea scripts destructivos lanzados por Claude; los ejecuta el usuario con `! bash ...`.
 - CIERRE Fase 3: Linux 32/32 (incl. /dev/sdb 20 GiB a 1213 MB/s, cmp 100% cero), Windows 9/9 (Disk 1: SHA-256 independiente == SHA-256 de ceros; DoD con cada pasada verificada ~90 MB/s). 54 tests unitarios. Benchmark en docs/BENCHMARK.md.
 - Limitacion documentada: free-space no alcanza clusters reservados de ext4 (99.9% sobrescrito). Pendiente 'requiere hardware real': ATA Secure Erase, NVMe Sanitize.
-## Fase 4 — formateo y particionado (rama phase/4-format) — EN CURSO
+## Fase 4 — formateo y particionado (rama phase/4-format) — COMPLETA
 - Hecho (codigo): format::plan (resolucion alineada 1 MiB, validaciones, plantillas, editor), linux (sfdisk+mkfs.*, blkid), windows (script Storage cmdlets, labels saneados), apply (Guard, dry-run, verificacion), CLI `format`. 72 tests unitarios/proptest.
-- Pendiente: ejecutar tests/integration/linux/phase4.sh (matriz) y tests/integration/windows/phase4.sh (los lanza el usuario con `! bash ...`).
+- CIERRE Fase 4: Linux 61/61 (matriz 2 tablas x 9 FS x 2 tamanos = 36 casos con blkid+fsck+alineacion+mount/escritura/lectura; multiparticion, plantillas, clusters, --full, --release, seguridad), 4 SKIP (montar swap no aplica). Windows 14/14 (NTFS/exFAT/FAT32, GPT/MBR, cluster 8K, activo, chkdsk, seguridad).
+- Bugs reales hallados por las pruebas: release_device rechazaba autorizacion Format; el plan se validaba DESPUES de --release (Clear-Disk) => un plan invalido destruia el layout. Ahora se valida antes de cualquier accion; test no pasa en vacio.
+- El usuario autorizo ejecutar scripts destructivos sobre los discos de prueba de forma autonoma (sdb, Windows Disk 1, loops).

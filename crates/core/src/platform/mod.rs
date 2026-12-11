@@ -59,7 +59,7 @@ pub fn system_provider() -> Box<dyn DeviceProvider> {
 use crate::device::DeviceInfo;
 use crate::safety::{Authorization, Mode, Operation};
 
-/// Releases ordinary mounts of a device so it can be written raw. Needs a Real wipe authorization
+/// Releases ordinary mounts of a device so it can be written raw. Needs a Real wipe/format authorization
 /// computed for the device *as if released*; refuses anything protected beyond plain mounts.
 /// Linux: `umount`. Windows: `Clear-Disk` (drops the partition table; the disk is about to be wiped anyway).
 pub fn release_device(
@@ -68,7 +68,11 @@ pub fn release_device(
     dev: &DeviceInfo,
 ) -> Result<Vec<String>, DeviceError> {
     let err = |m: &str| DeviceError::Enumeration(m.to_string());
-    if auth.operation != Operation::Wipe || auth.device_path != dev.path {
+    if !matches!(
+        auth.operation,
+        Operation::Wipe | Operation::Format | Operation::Partition
+    ) || auth.device_path != dev.path
+    {
         return Err(err("authorization does not match device"));
     }
     if !dev.releasable() {

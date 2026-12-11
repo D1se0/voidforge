@@ -373,6 +373,19 @@ fn cmd_format(a: &Args) {
         typed_id: a.opt("--confirm").unwrap_or_default(),
     };
     let mut log = AuditLog::open(audit_path(a)).ok();
+    // Validate the plan BEFORE anything destructive (including --release, which unmounts / clears the disk).
+    if let Err(x) = plan.resolve(dev.size_bytes, os) {
+        audit(
+            &mut log,
+            &dev,
+            "format",
+            "-",
+            "rejected",
+            &x.to_string(),
+            serde_json::json!({}),
+        );
+        e(&x.to_string());
+    }
 
     let mut release_needed = false;
     let mut auth = match guard.authorize(&dev, Operation::Format, Caller::Cli, &conf) {

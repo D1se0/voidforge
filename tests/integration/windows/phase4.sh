@@ -62,6 +62,13 @@ O=$(R "$EXE format --device $SYSID --template windows-disk --yes --release" 2>&1
 O=$(R "$ENVS $EXE format --device $SYSID --template windows-disk --yes --release" 2>&1); echo "$O" | grep -qiE "protected|whitelist" && ok "system disk refused (real mode)" || bad "REAL MODE ACCEPTED SYSTEM DISK: $O"
 O=$(R "$ENVS $EXE format --device $D --table gpt --part ext4:rest:x --yes --release" 2>&1); echo "$O" | grep -qi "not supported on Windows" && ok "ext4 rejected on Windows" || bad "ext4 not rejected: $O"
 O=$(R "$ENVS $EXE format --device $D --table gpt --part ntfs:rest:\"a;b\" --yes --release" 2>&1); echo "$O" | grep -qi "invalid" && ok "malicious label rejected" || bad "label accepted: $O"
-BEFORE=$(LAY); R "set \"VOIDFORGE_TEST_DEVICES=$D\"&& $EXE format --device $D --template usb-universal --yes --release" >/dev/null 2>&1; AFTER=$(LAY)
+FMT "--template usb-universal" >/dev/null
+BEFORE=$(LAY)
+case "$BEFORE" in *exFAT*) ok "disk has a real layout before the checks";; *) bad "no layout to compare: $BEFORE";; esac
+# invalid plans (even with --release) must not destroy that layout
+R "$ENVS $EXE format --device $D --table gpt --part ext4:rest:x --yes --release" >/dev/null 2>&1
+R "$ENVS $EXE format --device $D --table gpt --part ntfs:rest:\"a;b\" --yes --release" >/dev/null 2>&1
+[ "$(LAY)" = "$BEFORE" ] && ok "invalid plans with --release leave the disk untouched" || bad "an invalid plan modified the disk"
+R "set \"VOIDFORGE_TEST_DEVICES=$D\"&& $EXE format --device $D --template windows-disk --yes --release" >/dev/null 2>&1; AFTER=$(LAY)
 [ "$BEFORE" = "$AFTER" ] && ok "dry-run leaves the layout identical" || bad "dry-run changed the disk"
 echo; echo "RESULT: $PASS passed, $FAILN failed"; [ $FAILN -eq 0 ]

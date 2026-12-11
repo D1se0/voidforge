@@ -1,0 +1,14 @@
+[A] matrix: table x filesystem x size  (each: format -> blkid -> fsck -> alignment -> mount/write/read-back)
+  SKIP: gpt/swap/320MiB: cannot mount here (read/write test skipped)
+  SKIP: gpt/swap/1200MiB: cannot mount here (read/write test skipped)
+  SKIP: mbr/swap/320MiB: cannot mount here (read/write test skipped)
+  SKIP: mbr/swap/1200MiB: cannot mount here (read/write test skipped)
+    matrix: 36 cases
+[B] multi-partition layouts, templates, cluster sizes, labels
+[C] full format zero-fills the whole device first
+dd: IO error: Broken pipe
+[D] safety: dry-run changes nothing, system disk refused, mounted device needs --release
+audit: 100 records, chain intact
+
+RESULT: 61 passed, 0 failed, 4 skipped
+rc=0
