@@ -210,3 +210,72 @@ impl Guard {
 fn describe(r: &ProtectionReason) -> String {
     format!("{r:?}")
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileAuthorization {
+    pub mode: Mode,
+    pub path: String,
+}
+
+const FORBIDDEN_ROOTS: &[&str] = &[
+    "/", "/bin", "/boot", "/dev", "/etc", "/lib", "/lib64", "/proc", "/root", "/run", "/sbin",
+    "/sys", "/usr", "/var", "/home",
+];
+
+fn norm(p: &str) -> String {
+    let t = p.replace('\\', "/");
+    let t = t.trim_end_matches('/');
+    if t.is_empty() {
+        "/".into()
+    } else {
+        t.to_string()
+    }
+}
+
+impl Guard {
+    /// Authorises shredding a file/folder or wiping free space under `path` (no device involved).
+    /// Rejects control characters, `..`, system roots/dirs and (in test mode) anything outside the whitelist.
+    pub fn authorize_path(&self, path: &str) -> Result<FileAuthorization, SafetyError> {
+        let bad = || SafetyError::InvalidPath(path.chars().take(80).collect());
+        if path.is_empty() || path.len() > 4096 || path.chars().any(|c| c.is_control()) {
+            return Err(bad());
+        }
+        if path.split(['/', '\\']).any(|s| s == "..") {
+            return Err(bad());
+        }
+        let n = norm(path);
+        let low = n.to_ascii_lowercase();
+        let abs = n.starts_with('/') || (n.len() >= 2 && n.as_bytes()[1] == b':');
+        if !abs {
+            return Err(bad());
+        }
+        let windows_root = low.len() <= 3 && low.as_bytes().get(1) == Some(&b':');
+        let win_sys = low.starts_with("c:/windows")
+            || low.starts_with("c:/program files")
+            || low.starts_with("c:/users") && low.matches('/').count() <= 1;
+        if FORBIDDEN_ROOTS.contains(&n.as_str()) || windows_root || win_sys {
+            return Err(SafetyError::Protected {
+                id: n,
+                reasons: vec!["SystemPath".into()],
+            });
+        }
+        if let Some(list) = &self.cfg.test_devices {
+            let inside = list.iter().any(|w| {
+                let w = norm(w);
+                w.starts_with('/') && (n == w || n.starts_with(&format!("{w}/")))
+            });
+            if !inside {
+                return Err(SafetyError::NotWhitelisted(n));
+            }
+        }
+        let mode = if self.cfg.allow_destructive {
+            Mode::Real
+        } else {
+            Mode::DryRun
+        };
+        Ok(FileAuthorization {
+            mode,
+            path: path.to_string(),
+        })
+    }
+}

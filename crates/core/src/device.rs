@@ -94,6 +94,21 @@ impl DeviceInfo {
         r
     }
 
+    /// True when the ONLY thing protecting the device is ordinary mounts that may be unmounted.
+    pub fn releasable(&self) -> bool {
+        let r = self.protection_reasons();
+        !r.is_empty() && r.iter().all(|x| matches!(x, ProtectionReason::InUse(_)))
+    }
+
+    /// Copy of this device as it would look after its ordinary mounts are released.
+    pub fn without_mounts(&self) -> DeviceInfo {
+        let mut d = self.clone();
+        if d.releasable() {
+            d.partitions.iter_mut().for_each(|p| p.mountpoints.clear());
+        }
+        d
+    }
+
     pub fn is_protected(&self) -> bool {
         !self.protection_reasons().is_empty()
     }
