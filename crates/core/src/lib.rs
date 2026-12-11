@@ -1,6 +1,7 @@
 //! VoidForge core: devices, safety layer, audit log.
 pub mod audit;
 pub mod device;
+pub mod format;
 pub mod mock;
 pub mod platform;
 pub mod safety;

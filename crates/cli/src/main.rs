@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use voidforge_core::audit::{AuditLog, NewEntry};
 use voidforge_core::device::{Bus, DeviceInfo};
+use voidforge_core::format::{self, parse_part, template, FormatPlan, TableKind, TargetOs};
 use voidforge_core::platform::{release_device, system_provider, SystemRunner};
 use voidforge_core::safety::{
     Authorization, Caller, Confirmation, Guard, Mode, Operation, SafetyConfig, SafetyError,
@@ -332,6 +333,176 @@ fn cmd_wipe(a: &Args) {
     });
 }
 
+fn cmd_format(a: &Args) {
+    let json = a.flag("--json");
+    let e = |m: &str| -> ! { fail(m, json, 1) };
+    let dev_arg = a
+        .opt("--device")
+        .unwrap_or_else(|| e("--device is required"));
+    let mut plan: FormatPlan = if let Some(t) = a.opt("--template") {
+        template(&t).unwrap_or_else(|| {
+            e("unknown template (usb-universal|linux-disk|windows-disk|bootable-usb)")
+        })
+    } else {
+        let table = match a.opt("--table").unwrap_or_else(|| "gpt".into()).as_str() {
+            "gpt" => TableKind::Gpt,
+            "mbr" | "dos" => TableKind::Mbr,
+            o => e(&format!("unknown table '{o}' (gpt|mbr)")),
+        };
+        let parts: Vec<_> =
+            a.0.windows(2)
+                .filter(|w| w[0] == "--part")
+                .map(|w| parse_part(&w[1]).unwrap_or_else(|x| e(&x.to_string())))
+                .collect();
+        FormatPlan::new(table, parts)
+    };
+    plan.quick = !a.flag("--full");
+    let os = if cfg!(windows) {
+        TargetOs::Windows
+    } else {
+        TargetOs::Linux
+    };
+
+    let mut cfg = SafetyConfig::from_env();
+    cfg.cli_assume_yes = a.flag("--yes");
+    cfg.override_system = a.flag("--i-know-what-im-doing");
+    let guard = Guard::new(cfg);
+    let mut dev = resolve(&dev_arg).unwrap_or_else(|m| e(&m));
+    let conf = Confirmation {
+        acknowledged: a.opt("--confirm").is_some(),
+        typed_id: a.opt("--confirm").unwrap_or_default(),
+    };
+    let mut log = AuditLog::open(audit_path(a)).ok();
+
+    let mut release_needed = false;
+    let mut auth = match guard.authorize(&dev, Operation::Format, Caller::Cli, &conf) {
+        Ok(x) => x,
+        Err(SafetyError::Protected { .. }) if a.flag("--release") && dev.releasable() => {
+            release_needed = true;
+            guard
+                .authorize(&dev.without_mounts(), Operation::Format, Caller::Cli, &conf)
+                .unwrap_or_else(|x| e(&x.to_string()))
+        }
+        Err(x) => {
+            audit(
+                &mut log,
+                &dev,
+                "format",
+                "-",
+                "blocked",
+                &x.to_string(),
+                serde_json::json!({}),
+            );
+            e(&x.to_string())
+        }
+    };
+    let mode = mode_str(auth.mode);
+    if dev.bus == Bus::Image && auth.mode == Mode::Real {
+        e("formatting needs a block device: attach the image first (losetup -P) and pass /dev/loopN");
+    }
+    if release_needed {
+        let r = release_device(&SystemRunner, &auth.clone(), &dev)
+            .map_err(|x| x.to_string())
+            .unwrap_or_else(|m| e(&m));
+        audit(
+            &mut log,
+            &dev,
+            "release",
+            "-",
+            mode,
+            "ok",
+            serde_json::json!({ "commands": r }),
+        );
+        if auth.mode == Mode::Real {
+            dev = resolve(&dev_arg).unwrap_or_else(|m| e(&m));
+            auth = guard
+                .authorize(&dev, Operation::Format, Caller::Cli, &conf)
+                .unwrap_or_else(|x| e(&x.to_string()));
+        }
+    }
+    audit(
+        &mut log,
+        &dev,
+        "format",
+        "-",
+        mode,
+        "started",
+        serde_json::json!({ "plan": &plan }),
+    );
+
+    let dev_for_zero = dev.clone();
+    let mut pre_zero = || -> Result<(), String> {
+        let wauth = guard
+            .authorize(&dev_for_zero, Operation::Wipe, Caller::Cli, &conf)
+            .map_err(|x| x.to_string())?;
+        let mut t = FileTarget::open(
+            Path::new(&wauth.device_path),
+            !a.flag("--no-direct"),
+            Some(dev_for_zero.size_bytes),
+        )
+        .map_err(|x| x.to_string())?;
+        let mut o = WipeOptions::new(Method::Zero);
+        o.verify = VerifyMode::None;
+        let r = run_wipe(&mut t, &wauth, &o, &WipeControl::new(), None, &mut |_| {})
+            .map_err(|x| x.to_string())?;
+        if r.status == Status::Completed {
+            Ok(())
+        } else {
+            Err(format!("zero fill ended as {:?}", r.status))
+        }
+    };
+    match format::apply(&SystemRunner, &auth, &dev, &plan, os, true, &mut pre_zero) {
+        Ok(rep) => {
+            audit(
+                &mut log,
+                &dev,
+                "format",
+                "-",
+                mode,
+                if rep.verified || rep.dry_run {
+                    "ok"
+                } else {
+                    "verification-mismatch"
+                },
+                serde_json::json!({ "mismatches": rep.mismatches }),
+            );
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({ "event": "report", "mode": mode, "report": rep })
+                );
+            } else {
+                for c in &rep.commands {
+                    println!("{}{c}", if rep.dry_run { "[dry-run] " } else { "$ " });
+                }
+                if !rep.dry_run {
+                    println!(
+                        "{}",
+                        if rep.verified {
+                            "verified: layout and filesystems match the plan".to_string()
+                        } else {
+                            format!("MISMATCH: {:?}", rep.mismatches)
+                        }
+                    );
+                }
+            }
+            std::process::exit(if rep.verified || rep.dry_run { 0 } else { 3 });
+        }
+        Err(x) => {
+            audit(
+                &mut log,
+                &dev,
+                "format",
+                "-",
+                mode,
+                "error",
+                serde_json::json!({ "error": x.to_string() }),
+            );
+            e(&x.to_string())
+        }
+    }
+}
+
 fn file_guard(a: &Args) -> Guard {
     let mut cfg = SafetyConfig::from_env();
     cfg.cli_assume_yes = a.flag("--yes");
@@ -419,6 +590,7 @@ fn main() {
             }
         }
         Some("wipe") => cmd_wipe(&a),
+        Some("format") => cmd_format(&a),
         Some("hw-caps") => {
             let dev = resolve(
                 &a.opt("--device")
