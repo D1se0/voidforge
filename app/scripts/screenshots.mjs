@@ -23,7 +23,30 @@ try {
   await p.getByRole("button", { name: /Iniciar/ }).click(); await sleep(1500);
   await p.waitForSelector("[role=progressbar]"); await sleep(1200); await shot("07-wipe-running-heatmap");
   await p.waitForSelector("text=Completado", { timeout: 60000 }); await shot("08-wipe-done");
-  await p.getByRole("button", { name: /Recuperación/ }).click(); await p.getByRole("button", { name: /Escanear/ }).click(); await p.waitForSelector("text=holiday.jpg"); await shot("09-recover");
+  await p.getByRole("button", { name: /Recuperación/ }).click(); await p.getByRole("button", { name: /^Escanear$/ }).click(); await p.waitForSelector("role=tree"); await sleep(600);
+  await p.getByRole("button", { name: /Fotos/ }).first().click(); await p.getByText("boda.png").click(); await p.waitForSelector("img[alt='boda.png']"); await sleep(500); await shot("09-recover");
   await p.getByRole("button", { name: /Formato/ }).click(); await shot("10-format");
+
+  // ---- phase 10: real mode, unlock, verification, recovery explorer (fresh page: fast wipe speed)
+  const q = await b.newPage({ viewport: { width: 1360, height: 900 } });
+  const shot2 = (n) => q.screenshot({ path: `${out}${n}.png` });
+  await q.goto(base + "?fast=1&speed=40000&tab=devices"); await q.waitForSelector("text=DISK-2"); await q.selectOption("nav select", "es"); await sleep(300);
+  await q.getByRole("button", { name: /Activar modo real/ }).click(); await q.waitForSelector("role=dialog"); await sleep(400); await shot2("14-real-mode-dialog");
+  await q.getByRole("dialog").getByRole("checkbox").check(); await q.getByRole("dialog").getByRole("textbox").fill("MODO REAL");
+  await q.getByRole("dialog").getByRole("button", { name: /Activar modo real/ }).click(); await q.waitForSelector("text=MODO REAL >> nth=0"); await sleep(600);
+  await q.getByRole("button", { name: /Borrado seguro/ }).click(); await q.waitForSelector("text=DISK-2"); await q.selectOption("nav select", "es"); await sleep(300); await shot2("15-unlock");
+  await q.getByRole("button", { name: /Verificar disco/ }).click(); await q.waitForSelector("role=option >> nth=1", { state: "attached" });
+  await q.selectOption("select >> nth=0", "DISK-1").catch(() => {}); await q.getByLabel(/Dispositivo/).selectOption("DISK-1");
+  await q.getByRole("button", { name: /Inspeccionar disco/ }).click(); await sleep(700); await shot2("16a-verify-running");
+  await q.waitForSelector("[data-testid=verdict]"); await sleep(1600); await shot2("16-verify-dirty");
+  await q.getByRole("button", { name: /Borrado seguro/ }).click(); await q.getByRole("button", { name: /DISK-1/ }).click();
+  await q.getByRole("button", { name: /Siguiente/ }).click(); await q.waitForSelector("text=Método de borrado"); await q.getByRole("button", { name: /Siguiente/ }).click();
+  await q.waitForSelector("text=Revisa lo que va a ocurrir"); await q.getByRole("button", { name: /Siguiente/ }).click(); await q.waitForSelector("role=checkbox"); await q.getByRole("checkbox").check(); await q.getByRole("textbox").fill("DISK-1");
+  await q.getByRole("button", { name: /Iniciar/ }).click(); await q.waitForSelector("text=Completado", { timeout: 60000 });
+  await q.getByRole("button", { name: /Verificar ahora/ }).click(); await q.waitForSelector("[data-testid=verdict]"); await sleep(2200); await shot2("17-verify-clean");
+  await q.getByRole("button", { name: /Recuperación/ }).click(); await q.getByLabel(/Dispositivo/).selectOption("DISK-1"); await q.getByRole("button", { name: /^Escanear$/ }).click(); await sleep(500); await shot2("18a-recover-scanning");
+  await q.waitForSelector("role=tree"); await sleep(500); await q.getByRole("button", { name: /Fotos/ }).first().click(); await q.getByText("boda.png").click(); await q.waitForSelector("img[alt='boda.png']"); await sleep(500); await shot2("18-recover-explorer");
+  await q.getByRole("checkbox", { name: "IMG_0001.jpg" }).check(); await q.getByRole("checkbox", { name: "boda.png" }).check();
+  await q.getByRole("button", { name: /Recuperar seleccionados/ }).click(); await q.waitForSelector("text=recuperados"); await sleep(500); await shot2("19-recover-extracted");
   await b.close();
 } finally { srv.kill(); }

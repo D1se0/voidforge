@@ -1,19 +1,23 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo } from "react";
 import { createBackend } from "./lib/backend";
-import { AppProvider, useApp } from "./lib/state";
+import { AppProvider, useApp, type Tab } from "./lib/state";
 import { I18nProvider, useI18n, type Key } from "./lib/i18n";
-import { Activity, Devices, FormatScreen, RecoverScreen, WipeScreen } from "./screens/Screens";
-import { Badge } from "./components/ui";
+import { Activity, Devices, FormatScreen, WipeScreen } from "./screens/Screens";
+import { RecoverScreen } from "./screens/Recover";
+import { VerifyScreen } from "./screens/Verify";
+import { ModeControl } from "./components/ModeControl";
 import type { Backend } from "./lib/types";
 
-const tabs: { id: string; k: Key; icon: string }[] = [
+const tabs: { id: Tab; k: Key; icon: string }[] = [
   { id: "devices", k: "nav_devices", icon: "▤" }, { id: "wipe", k: "nav_wipe", icon: "✹" }, { id: "format", k: "nav_format", icon: "▦" },
-  { id: "recover", k: "nav_recover", icon: "⟲" }, { id: "activity", k: "nav_activity", icon: "≡" },
+  { id: "verify", k: "nav_verify", icon: "◎" }, { id: "recover", k: "nav_recover", icon: "⟲" }, { id: "activity", k: "nav_activity", icon: "≡" },
 ];
 
 function Shell({ initialTab }: { initialTab?: string }) {
-  const [tab, setTab] = useState(initialTab ?? "devices");
-  const { mode, connected } = useApp();
+  const { connected, nav, go } = useApp();
+  const tab = nav.tab;
+  const setTab = (x: Tab) => go(x);
+  useEffect(() => { if (initialTab) go(initialTab as Tab); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const { t, lang, setLang } = useI18n();
   return (
     <div className="relative z-10 flex min-h-screen">
@@ -31,10 +35,8 @@ function Shell({ initialTab }: { initialTab?: string }) {
         </div>
       </nav>
       <main id="main" className="flex-1 p-8">
-        <div role="status" className={`mb-6 flex items-center gap-3 border px-4 py-2 text-sm ${mode === "real" ? "border-danger-500/60 bg-danger-500/10 text-danger-400" : "border-signal-500/50 bg-signal-500/10 text-signal-400"}`}>
-          <Badge tone={mode === "real" ? "danger" : "signal"}>{mode === "real" ? t("mode_real") : t("mode_dry")}</Badge>{mode === "real" ? t("real_banner") : t("dry_banner")}
-        </div>
-        {tab === "devices" && <Devices />}{tab === "wipe" && <WipeScreen />}{tab === "format" && <FormatScreen />}{tab === "recover" && <RecoverScreen />}{tab === "activity" && <Activity />}
+        <ModeControl />
+        {tab === "devices" && <Devices />}{tab === "wipe" && <WipeScreen />}{tab === "format" && <FormatScreen />}{tab === "verify" && <VerifyScreen key={`${nav.device}-${nav.auto}`} />}{tab === "recover" && <RecoverScreen key={nav.device} />}{tab === "activity" && <Activity />}
         <p className="mt-10 text-xs text-steel-400">{t("forbidden_ui")}</p>
       </main>
     </div>

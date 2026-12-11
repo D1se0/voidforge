@@ -11,7 +11,7 @@ import { fmtBytes, fmtEta } from "../lib/format";
 
 /** Shared flow for wipe and format: device → options → review (server-side prepare) → confirm → run. */
 export function Wizard({ title, options, buildAction, label }: { title: string; options: (d: Device) => ReactNode; buildAction: (d: Device) => Action; label: string }) {
-  const { devices, backend, refresh, jobs, trackJob } = useApp();
+  const { devices, backend, refresh, jobs, trackJob, unlocked, go } = useApp();
   const { t } = useI18n();
   const [step, setStep] = useState(0);
   const [dev, setDev] = useState<Device>();
@@ -26,7 +26,9 @@ export function Wizard({ title, options, buildAction, label }: { title: string; 
 
   const doPrepare = async () => {
     setErr(undefined);
-    const r = await backend.call({ op: "prepare", action: buildAction(dev!) });
+    const action = buildAction(dev!);
+    if (unlocked.has(dev!.id) && "release" in action) action.release = true; // the elevated helper releases the volumes when the operation runs
+    const r = await backend.call({ op: "prepare", action });
     if (!r.ok) return setErr(r.error.message);
     setPrep(r.result); setStep(2);
   };
@@ -81,7 +83,8 @@ export function Wizard({ title, options, buildAction, label }: { title: string; 
               {jv?.status ? (
                 <div className="flex items-center gap-3">
                   <Badge tone={jv.status === "completed" ? "ok" : jv.status === "cancelled" ? "muted" : "danger"}>{jv.status === "completed" ? t("done_ok") : jv.status === "cancelled" ? t("done_cancel") : t("done_fail")}</Badge>
-                  <button className="btn-primary" onClick={reset}>{t("next")}</button>
+                  {jv.status === "completed" && label === "wipe" && <button className="btn-primary" onClick={() => go("verify", dev.id, true)}>◎ {t("verify_now")}</button>}
+                  <button className="btn-ghost" onClick={reset}>{t("next")}</button>
                 </div>
               ) : <button className="btn-ghost" onClick={() => backend.call({ op: "cancel", job_id: job })}>{t("stop")}</button>}
             </div>

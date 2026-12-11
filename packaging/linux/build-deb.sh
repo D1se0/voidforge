@@ -2,7 +2,7 @@
 # Builds dist/voidforge_<ver>_amd64.deb from the release binaries (run after building them; see PACKAGING.md).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-VER=${VER:-1.0.0}
+VER=${VER:-1.1.0}
 GUI=app/src-tauri/target/release/voidforge-gui
 for f in $GUI target/release/voidforge target/release/voidforge-helper; do [ -x "$f" ] || { echo "missing $f"; exit 1; }; done
 R=$PWD/dist/stage; sudo rm -rf "$R" 2>/dev/null; rm -rf "$R"; mkdir -p "$R"; trap 'rm -rf "$R"' EXIT

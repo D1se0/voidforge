@@ -43,6 +43,8 @@ pub struct HelperConfig {
     pub rate_per_sec: u32,
     pub cert_key: Option<Vec<u8>>,
     pub direct_io: bool,
+    /// Only the real helper binary sets this: lets an authenticated client stop the process (never in tests).
+    pub allow_shutdown: bool,
 }
 
 impl HelperConfig {
@@ -68,6 +70,7 @@ impl HelperConfig {
                 .ok()
                 .map(String::into_bytes),
             direct_io: true,
+            allow_shutdown: false,
         }
     }
 }
@@ -438,6 +441,26 @@ impl Shared {
                 }))
             }
             Request::Ping => Ok(json!({ "pong": true })),
+            Request::Shutdown => {
+                if !self.cfg.allow_shutdown {
+                    return fail("forbidden", "shutdown is not enabled on this helper");
+                }
+                if self
+                    .jobs
+                    .lock()
+                    .unwrap()
+                    .values()
+                    .any(|j| j.status == "running")
+                {
+                    return fail("busy", "jobs are still running");
+                }
+                self.audit(None, "ipc", "shutdown", "-", "ok", json!({}));
+                std::thread::spawn(|| {
+                    std::thread::sleep(Duration::from_millis(300));
+                    std::process::exit(0);
+                });
+                Ok(json!({ "stopping": true }))
+            }
             Request::ListDevices => {
                 let devs = (self.svc.provider)().list().map_err(|e| Fail {
                     code: "internal",
@@ -500,6 +523,25 @@ impl Shared {
                 },
             ),
             Request::RecoverList { session } => jobs::recover_list(self, &session),
+            Request::Inspect {
+                source,
+                cells,
+                hash,
+            } => jobs::start_readonly(
+                self,
+                out,
+                jobs::ReadOnlyJob::Inspect {
+                    source,
+                    cells,
+                    hash,
+                },
+            ),
+            Request::RecoverPreview {
+                source,
+                session,
+                file_id,
+                max_bytes,
+            } => jobs::recover_preview(self, &source, &session, file_id, max_bytes),
             Request::RecoverExtract {
                 source,
                 session,

@@ -1,4 +1,5 @@
-import type { Backend, Device, HelperEvent, Reply } from "./types";
+import type { Backend, Device, FoundFile, HelperEvent, Reply } from "./types";
+import { SAMPLE_PNG_B64 } from "./sample-png";
 
 const GiB = 1 << 30;
 export const MOCK_DEVICES: Device[] = [
@@ -8,38 +9,74 @@ export const MOCK_DEVICES: Device[] = [
   { id: "DISK-1", path: "/dev/sdb", model: "Test Disk 20G", serial: "TST1234WXYZ", size_bytes: 20 * GiB, bus: "virtual", rotational: false, removable: false,
     partitions: [{ index: 1, size_bytes: 20 * GiB - (1 << 20), fs: "ntfs", label: "Data", mountpoints: [] }], protected: false, protection_reasons: [], releasable: true },
   { id: "DISK-2", path: "/dev/sdc", model: "USB Flash 64G", serial: "USB98765FEDC", size_bytes: 64 * GiB, bus: "usb", rotational: false, removable: true,
-    partitions: [{ index: 1, size_bytes: 64 * GiB - (1 << 20), fs: "exfat", label: "STICK", mountpoints: ["/media/stick"] }], protected: false, protection_reasons: [], releasable: true },
+    partitions: [{ index: 1, size_bytes: 64 * GiB - (1 << 20), fs: "exfat", label: "STICK", mountpoints: ["/media/stick"] }],
+    protected: true, protection_reasons: [{ kind: "in_use", detail: "/media/stick" }], releasable: true },
 ];
 
+const T = (s: string) => btoa(s);
+const MOCK_FILES: FoundFile[] = [
+  ...["0001", "0002", "0003", "0004", "0005", "0006"].map((n, i) => ({ id: 10 + i, name: `IMG_${n}.jpg`, path: "/Fotos/Vacaciones/" + `IMG_${n}.jpg`, kind: "jpg", size: 2_400_000 + i * 91_000, quality: 100 - i * 3, deleted: true, origin: "Fs" as const, modified_unix: 1_700_000_000 + i * 86400 })),
+  { id: 20, name: "boda.png", path: "/Fotos/Eventos/boda.png", kind: "png", size: 1_204_000, quality: 98, deleted: true, origin: "Fs", modified_unix: 1_690_000_000 },
+  { id: 21, name: "contrato.pdf", path: "/Documentos/Trabajo/contrato.pdf", kind: "pdf", size: 812_004, quality: 95, deleted: true, origin: "Fs", modified_unix: 1_695_000_000 },
+  { id: 22, name: "presupuesto.xlsx", path: "/Documentos/Trabajo/presupuesto.xlsx", kind: "xlsx", size: 98_330, quality: 90, deleted: true, origin: "Fs", modified_unix: 1_696_000_000 },
+  { id: 23, name: "notas.txt", path: "/Documentos/notas.txt", kind: "txt", size: 1_024, quality: 100, deleted: true, origin: "Fs", modified_unix: 1_697_000_000 },
+  { id: 24, name: "tesis_final.docx", path: "/Documentos/Universidad/tesis_final.docx", kind: "docx", size: 5_402_113, quality: 72, deleted: true, origin: "Fs", modified_unix: 1_680_000_000 },
+  { id: 30, name: "cancion.mp3", path: "/Musica/cancion.mp3", kind: "mp3", size: 5_120_000, quality: 88, deleted: false, origin: "Fs", modified_unix: 1_650_000_000 },
+  { id: 31, name: "backup.zip", path: "/Backups/backup.zip", kind: "zip", size: 48_000_000, quality: 60, deleted: true, origin: "Fs", modified_unix: 1_640_000_000, extents: [{ offset: 1, len: 1 }, { offset: 9, len: 1 }] },
+  ...["0001", "0002", "0003"].map((n, i) => ({ id: 40 + i, name: `carved_${n}.jpg`, path: "", kind: "jpg", size: 640_000 + i * 12_000, quality: 70 - i * 10, deleted: false, origin: "Carve" as const })),
+  { id: 50, name: "carved_0004.mp4", path: "", kind: "mp4", size: 22_000_000, quality: 55, deleted: false, origin: "Carve" },
+  { id: 51, name: "carved_0005.sqlite", path: "", kind: "sqlite", size: 262_144, quality: 80, deleted: false, origin: "Carve" },
+];
+
+/** Deterministic pseudo-random for stable visuals. */
+function rng(seed: number) { let x = seed || 1; return () => { x ^= x << 13; x ^= x >>> 17; x ^= x << 5; return ((x >>> 0) % 10000) / 10000; }; }
+
+/** Surface map of a disk that still holds data: filesystem structures, used extents, sparse regions, free space. */
+export function dirtyMap(cells: number, seed = 7): string {
+  const r = rng(seed); let s = ""; let mode = "d";
+  for (let i = 0; i < cells; i++) {
+    if (r() < 0.07) mode = (["d", "d", "s", "0", "0"] as const)[Math.floor(r() * 5)];
+    const c = i < 3 ? "d" : mode;
+    s += c === "0" && r() < 0.05 ? "s" : c;
+  }
+  return s;
+}
+
 /** In-browser stand-in for the helper (dev server, screenshots, Storybook, tests). Same message shapes as the real protocol. */
-export function createMock(opts: { speedMiBs?: number; delaySecs?: number } = {}): Backend {
+export function createMock(opts: { speedMiBs?: number; delaySecs?: number; tickMs?: number } = {}): Backend {
   const listeners = new Set<(e: HelperEvent) => void>();
   const emit = (e: HelperEvent) => listeners.forEach((l) => l(e));
   let nextJob = 1;
-  const pending = new Map<string, { device: Device; at: number }>();
+  let mode: "dry-run" | "real" = "dry-run";
+  const pending = new Map<string, { device: Device; at: number; method: string }>();
   const jobs = new Map<number, { cancelled: boolean }>();
+  const wiped = new Map<string, string>(); // device id → method that last cleaned it (zero ⇒ verifies as all zero)
   const ok = (id: number, result: unknown): Reply => ({ id, ok: true, result });
   const err = (id: number, code: string, message: string): Reply => ({ id, ok: false, error: { code, message } });
   const delay = opts.delaySecs ?? 3;
+  const tick = opts.tickMs ?? 250;
   let n = 0;
+  const finishLater = (job: number, result: unknown, ms: number) => setTimeout(() => emit({ event: "job_done", job, status: "completed", result }), ms);
 
   return {
     name: "mock",
     onEvent(cb) { listeners.add(cb); return () => listeners.delete(cb); },
+    async setMode(real) { await new Promise((r) => setTimeout(r, 400)); mode = real ? "real" : "dry-run"; },
+    async info() { return { out_root: "/home/user/VoidForge", platform: "linux" }; },
     async call(req: any) {
       const id = ++n;
       await new Promise((r) => setTimeout(r, 30));
       switch (req.op) {
-        case "hello": return ok(id, { protocol: 1, mode: "dry-run", test_mode: true, min_confirm_delay_secs: delay });
+        case "hello": return ok(id, { protocol: 1, mode, test_mode: true, min_confirm_delay_secs: delay });
         case "list_devices": return ok(id, { devices: MOCK_DEVICES });
         case "prepare": {
           const d = MOCK_DEVICES.find((x) => x.id === req.action.device_id);
           if (!d) return err(id, "not_found", "no such device");
-          if (d.protected) return err(id, "forbidden", `device ${d.id} is protected (${d.protection_reasons.join(", ")}); refusing`);
+          if (d.protected && !(req.action.release && d.releasable)) return err(id, "forbidden", `device ${d.id} is protected (${d.protection_reasons.map((r) => JSON.stringify(r)).join(", ")}); refusing`);
           const cid = Array.from({ length: 32 }, () => "0123456789abcdef"[Math.floor(Math.random() * 16)]).join("");
-          pending.set(cid, { device: d, at: Date.now() });
-          return ok(id, { confirm_id: cid, mode: "dry-run", device: { id: d.id, path: d.path, model: d.model, size_bytes: d.size_bytes },
-            summary: [`ERASE ALL DATA on ${d.id} (${d.model})`, "DRY-RUN: nothing will be written"], type_to_confirm: d.id, min_delay_secs: delay, expires_in_secs: 120 });
+          pending.set(cid, { device: d, at: Date.now(), method: req.action.method ?? "format" });
+          return ok(id, { confirm_id: cid, mode, device: { id: d.id, path: d.path, model: d.model, size_bytes: d.size_bytes },
+            summary: [`ERASE ALL DATA on ${d.id} (${d.model})`, mode === "real" ? "REAL: the disk will be modified" : "DRY-RUN: nothing will be written"], type_to_confirm: d.id, min_delay_secs: delay, expires_in_secs: 120 });
         }
         case "execute": {
           const p = pending.get(req.confirm_id);
@@ -49,27 +86,85 @@ export function createMock(opts: { speedMiBs?: number; delaySecs?: number } = {}
           const typed = String(req.typed).toUpperCase();
           if (!req.acknowledged || ![p.device.id, (p.device.serial ?? "").slice(-4).toUpperCase()].includes(typed)) return err(id, "forbidden", "confirmation phrase does not match");
           const job = nextJob++; jobs.set(job, { cancelled: false });
-          const total = p.device.size_bytes; const rate = (opts.speedMiBs ?? 4096) * (1 << 20); let done = 0, tick = 0;
+          const total = p.device.size_bytes; const rate = (opts.speedMiBs ?? 4096) * (1 << 20); let done = 0;
           const timer = setInterval(() => {
             const st = jobs.get(job)!;
-            tick++; done = Math.min(total, done + rate / 4);
+            done = Math.min(total, done + rate / 4);
             const pct = (done / total) * 100;
             emit({ event: "progress", job, data: { pass: 1, passes: 1, phase: "writing", bytes_done: done, bytes_total: total, overall_percent: pct, mb_per_s: rate / 1e6, eta_secs: (total - done) / rate, failed_blocks: 0 } });
-            if (st.cancelled || done >= total) { clearInterval(timer); emit({ event: "job_done", job, status: st.cancelled ? "cancelled" : "completed", result: {} }); }
-          }, 250);
-          return ok(id, { job_id: job, mode: "dry-run" });
+            if (st.cancelled || done >= total) {
+              clearInterval(timer);
+              if (!st.cancelled && mode === "real") wiped.set(p.device.id, p.method);
+              emit({ event: "job_done", job, status: st.cancelled ? "cancelled" : "completed", result: {} });
+            }
+          }, tick);
+          return ok(id, { job_id: job, mode });
         }
         case "cancel": { const j = jobs.get(req.job_id); if (j) j.cancelled = true; return ok(id, { cancelling: true }); }
         case "jobs": return ok(id, { jobs: [] });
-        case "recover_scan": case "recover_extract": case "image": {
-          const job = nextJob++;
-          setTimeout(() => emit({ event: "job_done", job, status: "completed", result: { files: 3 } }), 600);
+        case "inspect": {
+          const devId = req.source?.device_id as string | undefined;
+          const d = MOCK_DEVICES.find((x) => x.id === devId) ?? MOCK_DEVICES[1];
+          const cells: number = req.cells ?? 1024;
+          const clean = wiped.get(d.id) === "zero";
+          const map = clean ? "0".repeat(cells) : wiped.has(d.id) ? "d".repeat(cells) : dirtyMap(cells, d.id.length * 31 + (d.id.codePointAt(5) ?? 1));
+          const job = nextJob++; jobs.set(job, { cancelled: false });
+          const total = d.size_bytes; const per = Math.max(1, Math.round(cells / 40)); let i = 0;
+          const timer = setInterval(() => {
+            const st = jobs.get(job)!;
+            const next = Math.min(cells, i + per);
+            emit({ event: "progress", job, data: { phase: "inspect", done: (next / cells) * total, total, overall_percent: (next / cells) * 100, cells_from: i, cells: map.slice(i, next) } });
+            i = next;
+            if (st.cancelled || i >= cells) {
+              clearInterval(timer);
+              const count = (c: string) => [...map].filter((x) => x === c).length;
+              const zero = count("0") / cells, ones = count("1") / cells;
+              const first = map.indexOf("0") === 0 && clean ? null : Math.floor((map.search(/[^0]/) / cells) * total);
+              const hex = (b: number[]) => b.map((x) => x.toString(16).padStart(2, "0")).join(" ");
+              const zeros = Array(64).fill(0), mbr = [0xeb, 0x52, 0x90, 0x4e, 0x54, 0x46, 0x53, 0x20, 0x20, 0x20, 0x20, 0, 0x10, 0x01, 0, 0, ...Array(46).fill(0).map((_, k) => (k * 37) & 255)];
+              emit({ event: "job_done", job, status: st.cancelled ? "cancelled" : "completed", result: { report: {
+                total_bytes: total, cell_bytes: Math.ceil(total / cells), cells: map, zero_bytes: Math.round(zero * total), ones_bytes: Math.round(ones * total), other_bytes: Math.round((1 - zero - ones) * total), unreadable_bytes: 0,
+                zero_percent: zero * 100, all_zero: clean, entropy_bits: clean ? 0 : 6.1, sha256: clean ? "9f6e6800cfae7749eb6c486619254b9c27a0f7ea5ca5cd3b1a39bd2e1b3d5a5f" : "c0ffee" + "0123456789abcdef".repeat(3).slice(0, 58),
+                first_nonzero: first, cancelled: st.cancelled,
+                samples: [
+                  { label: "Sector 0 (inicio)", offset: 0, hex: hex(clean ? zeros : mbr), ascii: clean ? ".".repeat(64) : ".R.NTFS    ....." },
+                  { label: "Centro del disco", offset: Math.floor(total / 2) & ~511, hex: hex(zeros), ascii: ".".repeat(64) },
+                  { label: "Último sector", offset: total - 512, hex: hex(zeros), ascii: ".".repeat(64) },
+                  ...(clean ? [] : [{ label: "Primer byte distinto de cero", offset: 0, hex: hex(mbr), ascii: ".R.NTFS    ....." }]),
+                ] } } });
+            }
+          }, opts.tickMs ?? 60);
           return ok(id, { job_id: job });
         }
-        case "recover_list": return ok(id, { total: 3, partitions: [], warnings: [], files: [
-          { id: 1, name: "holiday.jpg", kind: "jpg", size: 2403311, quality: 100, deleted: true, origin: "Fs" },
-          { id: 2, name: "report.pdf", kind: "pdf", size: 812004, quality: 95, deleted: true, origin: "Fs" },
-          { id: 3, name: "carved_0001.mp3", kind: "mp3", size: 5120000, quality: 70, deleted: false, origin: "Carve" } ] });
+        case "recover_scan": {
+          const job = nextJob++; jobs.set(job, { cancelled: false }); let p = 0;
+          const timer = setInterval(() => {
+            p += 10; const st = jobs.get(job)!;
+            emit({ event: "progress", job, data: { phase: p < 50 ? "quick" : "carving", done: p, total: 100, overall_percent: p } });
+            if (p >= 100 || st.cancelled) { clearInterval(timer); emit({ event: "job_done", job, status: st.cancelled ? "cancelled" : "completed", result: { files: MOCK_FILES.length, deleted: MOCK_FILES.filter((f) => f.deleted).length, carved: 5 } }); }
+          }, opts.tickMs ?? 120);
+          return ok(id, { job_id: job });
+        }
+        case "recover_list": return ok(id, { total: MOCK_FILES.length, partitions: [], warnings: [], files: MOCK_FILES });
+        case "recover_preview": {
+          const f = MOCK_FILES.find((x) => x.id === req.file_id);
+          if (!f) return err(id, "not_found", "no such file in the session");
+          const img = ["jpg", "png", "gif", "bmp", "webp"].includes(f.kind);
+          const b64 = img ? SAMPLE_PNG_B64 : f.kind === "txt" ? T("Lista de la compra\n- pan\n- leche\n- café\n\nRecordatorio: llamar a Marta el viernes.\n") : T("%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\n" + "x".repeat(300));
+          return ok(id, { id: f.id, name: f.name, kind: f.kind, size: f.size, bytes: atob(b64).length, truncated: !img && f.kind !== "txt", base64: b64 });
+        }
+        case "recover_extract": {
+          const job = nextJob++; jobs.set(job, { cancelled: false });
+          const sel = MOCK_FILES.filter((f) => !req.ids || req.ids.includes(f.id)); let i = 0;
+          const timer = setInterval(() => {
+            const st = jobs.get(job)!; i++;
+            const f = sel[Math.min(i, sel.length) - 1];
+            emit({ event: "progress", job, data: { phase: "extract", overall_percent: (i / Math.max(1, sel.length)) * 100, files_done: i, files_total: sel.length, current: f?.name ?? "", ok: true } });
+            if (i >= sel.length || st.cancelled) { clearInterval(timer); emit({ event: "job_done", job, status: st.cancelled ? "cancelled" : "completed", result: { extracted: i, failed: 0, source_unchanged: req.verify_source ? true : null, source_sha256: "ab12" + "cd34".repeat(15), destination: req.dest } }); }
+          }, opts.tickMs ?? 180);
+          return ok(id, { job_id: job });
+        }
+        case "image": { const job = nextJob++; finishLater(job, { image: req.dest }, 600); return ok(id, { job_id: job }); }
         default: return ok(id, {});
       }
     },

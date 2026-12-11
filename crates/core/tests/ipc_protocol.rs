@@ -231,3 +231,36 @@ proptest! {
         prop_assert!(validate_path(&ctl, "p").is_err());
     }
 }
+
+#[test]
+fn inspect_and_preview_requests_are_bounded() {
+    use voidforge_core::ipc::protocol::parse_line;
+    let ok = |s: &str| parse_line(s.as_bytes()).is_ok();
+    assert!(ok(
+        r#"{"id":1,"op":"inspect","source":{"kind":"device","device_id":"DISK-1"}}"#
+    ));
+    assert!(ok(
+        r#"{"id":1,"op":"inspect","source":{"kind":"image","path":"/tmp/a.img"},"cells":8192,"hash":false}"#
+    ));
+    assert!(!ok(
+        r#"{"id":1,"op":"inspect","source":{"kind":"device","device_id":"DISK-1"},"cells":8193}"#
+    ));
+    assert!(!ok(
+        r#"{"id":1,"op":"inspect","source":{"kind":"device","device_id":"DISK-1"},"cells":15}"#
+    ));
+    assert!(!ok(
+        r#"{"id":1,"op":"inspect","source":{"kind":"device","device_id":"/dev/sda"}}"#
+    ));
+    assert!(!ok(
+        r#"{"id":1,"op":"inspect","source":{"kind":"device","device_id":"DISK-1"},"override_system":true}"#
+    ));
+    assert!(ok(
+        r#"{"id":1,"op":"recover_preview","source":{"kind":"device","device_id":"LOOP-0"},"session":"/tmp/s.json","file_id":3}"#
+    ));
+    assert!(!ok(
+        r#"{"id":1,"op":"recover_preview","source":{"kind":"device","device_id":"LOOP-0"},"session":"/tmp/s.json","file_id":3,"max_bytes":2000000}"#
+    ));
+    assert!(!ok(
+        r#"{"id":1,"op":"recover_preview","source":{"kind":"device","device_id":"LOOP-0"},"session":"../s.json","file_id":3}"#
+    ));
+}

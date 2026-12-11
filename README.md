@@ -50,7 +50,10 @@ GPT/MBR, hasta 16 particiones, **ext4 · xfs · btrfs · NTFS · exFAT · FAT32*
 <td width="33%" valign="top">
 
 ### 🔎 Recuperación
-Solo lectura. Escaneo del sistema de ficheros + *carving* por firmas de **48 tipos**. Verifica con SHA-256 que el origen no cambió.
+Solo lectura. Escaneo del sistema de ficheros + *carving* por firmas de **48 tipos**. **Explorador visual** de lo borrado: árbol de carpetas, búsqueda, filtros, vista previa (imagen/texto/hex) y recuperación de **un archivo, una selección, lo filtrado o todo**. Verifica con SHA-256 que el origen no cambió.
+
+### ◎ Verificación visual (v1.1)
+Tras un borrado con ceros, **comprueba el disco** en solo lectura: mapa animado de toda la superficie, veredicto **DISCO LIMPIO / QUEDAN DATOS**, entropía, SHA-256 de la superficie completa y volcados hexadecimales de muestras.
 
 </td>
 </tr>
@@ -180,7 +183,16 @@ Todos aceptan `--json`. Referencia completa y constructor interactivo en la [web
 <img src="docs/screenshots/10-format.png" width="49%" alt="Formato" />
 </div>
 
-Asistente de borrado de 4 pasos, mapa de calor en vivo, diseñador visual de particiones, ES/EN y navegación completa por teclado. **0 violaciones de accesibilidad** (axe-core, WCAG A/AA) en 5 pantallas. La GUI **nunca** se ejecuta como root.
+Asistente de borrado de 4 pasos, mapa de calor en vivo, diseñador visual de particiones, verificación visual, explorador de recuperación, ES/EN y navegación completa por teclado. **0 violaciones de accesibilidad** (axe-core, WCAG A/AA) en 6 pantallas.
+
+<div align="center">
+<img src="docs/screenshots/17-verify-clean.png" width="49%" alt="Verificación: disco limpio" />
+<img src="docs/screenshots/18-recover-explorer.png" width="49%" alt="Explorador de recuperación" />
+<img src="docs/screenshots/14-real-mode-dialog.png" width="49%" alt="Activar modo real" />
+<img src="docs/screenshots/15-unlock.png" width="49%" alt="Desbloquear disco" />
+</div>
+
+**Modo real y «Desbloquear».** La GUI arranca en simulación. El botón *Activar modo real* reinicia el helper con `VOIDFORGE_ALLOW_DESTRUCTIVE=1` y el sistema pide la contraseña de administrador (polkit) o UAC. Los discos en uso por montajes normales se pueden **desbloquear** (el helper elevado los desmonta al ejecutar); el **disco del sistema nunca** se desbloquea: solo admite escaneo, recuperación y verificación en solo lectura. La GUI **nunca** se ejecuta como root.
 
 <div align="center">
 <img src="docs/screenshots/12-windows-gui-real-helper.png" width="70%" alt="GUI real en Windows hablando con el helper elevado" />

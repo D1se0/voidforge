@@ -6,7 +6,7 @@ set -uo pipefail
 U=$(stat -c %u "$HOME"); G=$(stat -c %g "$HOME")
 ASUSER=""; [ "$(id -u)" != "$U" ] && ASUSER="sudo -E setpriv --reuid=$U --regid=$G --clear-groups"
 cd "$(dirname "$0")/../../.."
-DEB=${DEB:-dist/voidforge_1.0.0_amd64.deb}
+DEB=${DEB:-dist/voidforge_1.1.0_amd64.deb}
 PASS=0; FAILN=0; ok(){ PASS=$((PASS+1)); echo "  PASS: $*"; }; bad(){ FAILN=$((FAILN+1)); echo "  FAIL: $*"; }
 L=$(dpkg-deb -c "$DEB")
 for f in ./usr/bin/voidforge-gui ./usr/bin/voidforge ./usr/lib/voidforge/voidforge-helper ./usr/share/polkit-1/actions/dev.voidforge.helper.policy ./usr/share/applications/voidforge.desktop; do

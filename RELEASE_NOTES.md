@@ -1,20 +1,19 @@
-Primera versión estable: suite gráfica y de línea de comandos para **borrado seguro, formateo/particionado y recuperación de datos** en Linux y Windows.
+Novedades de la v1.1: **modo real desde la GUI, desbloqueo de discos, verificación visual del borrado y explorador de recuperación**.
 
 ### Descargas (autocontenidas)
 | Sistema | Archivo | Qué incluye |
 |---|---|---|
 | Linux (Debian/Ubuntu) | `voidforge_<versión>_amd64.deb` | GUI, CLI, helper privilegiado, política polkit, documentación |
-| Windows 11 x64 | `VoidForge_<versión>_x64-setup.exe` | Instalador con GUI, CLI, helper, WebView2Loader y desinstalador (conserva los logs de auditoría) |
+| Windows 11 x64 | `VoidForge_<versión>_x64-setup.exe` | Instalador con GUI, CLI, helper, WebView2Loader y desinstalador |
 
 ### Novedades
-- 11 métodos de borrado (NIST Clear, DoD, Gutmann…), verificación, reanudación y certificado JSON/PDF.
-- Formato y particionado GPT/MBR: ext4, xfs, btrfs, NTFS, exFAT, FAT32…
-- Recuperación en solo lectura: sistemas de ficheros + carving de 48 tipos.
-- Seguridad por capas: simulación por defecto, disco de sistema siempre bloqueado, confirmación multipaso, helper con esquema estricto y auditoría encadenada por hash.
-- La GUI arranca el helper con pkexec (Linux) o UAC (Windows); nunca se ejecuta como administrador.
+- **Modo real** conmutable en la GUI (reinicia el helper pidiendo contraseña de administrador / UAC) y acción de escritorio «modo real» en Linux.
+- **Desbloquear** discos en uso con privilegios elevados; el disco del sistema sigue bloqueado para escritura.
+- **Verificar disco**: mapa animado de la superficie, veredicto DISCO LIMPIO / QUEDAN DATOS, entropía, SHA-256 y muestras hex.
+- **Recuperación**: explorador de archivos borrados con carpetas, filtros, vista previa y recuperación de uno, seleccionados, filtrados o todos.
+- Nuevas operaciones del helper (`inspect`, `recover_preview`, `shutdown`) con esquema estricto y auditoría.
 
 ### Limitaciones conocidas
 - Instaladores **sin firmar** (avisos de SmartScreen/firma).
 - ATA Secure Erase, NVMe Sanitize y TRIM sin validar en hardware real.
-- No hay AppImage ni MSI todavía.
 - Comprueba siempre los SHA-256 de abajo antes de instalar.

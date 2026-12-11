@@ -75,6 +75,7 @@ fn serve(a: &[String]) {
     let ckpt =
         PathBuf::from(opt(a, "--checkpoint-dir").unwrap_or_else(|| "voidforge-checkpoints".into()));
     let mut cfg = HelperConfig::new(safety, audit, token, ckpt);
+    cfg.allow_shutdown = true;
     cfg.user_uid = opt(a, "--uid").and_then(|v| v.parse().ok());
     cfg.user_gid = opt(a, "--gid").and_then(|v| v.parse().ok());
     cfg.output_roots = a

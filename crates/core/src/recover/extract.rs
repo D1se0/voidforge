@@ -126,3 +126,28 @@ pub fn extract_file(
         sha256: hex::encode(h.finalize()),
     })
 }
+
+/// Reads at most `max` bytes of a found file's content into memory (for previews). Same extent rules as [`extract_file`].
+pub fn read_prefix(src: &dyn ReadOnlySource, f: &FoundFile, max: usize) -> Vec<u8> {
+    let want = (f.size as usize).min(max);
+    let mut out = Vec::with_capacity(want);
+    if let Some(d) = &f.inline_data {
+        out.extend_from_slice(&d[..d.len().min(want)]);
+    }
+    for e in &f.extents {
+        if out.len() >= want {
+            break;
+        }
+        let n = (e.len as usize).min(want - out.len());
+        if e.offset == u64::MAX {
+            out.resize(out.len() + n, 0);
+        } else {
+            let mut b = vec![0u8; n];
+            let got = src.read_at(e.offset, &mut b).unwrap_or(0);
+            b[got..].fill(0);
+            out.extend_from_slice(&b);
+        }
+    }
+    out.resize(want.min(out.len().max(want)), 0);
+    out
+}

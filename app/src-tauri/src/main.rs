@@ -22,10 +22,16 @@ struct Link {
 #[derive(Default)]
 struct Relay(Mutex<Option<Arc<Link>>>);
 
-static LAUNCHED: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new(); // (endpoint, token) of a helper we elevated ourselves
+/// (endpoint, token) of a helper we elevated ourselves (None when the helper is managed externally or not started yet).
+static LAUNCHED: Mutex<Option<(String, String)>> = Mutex::new(None);
+/// Whether the helper we start must allow destructive operations. Starts from the environment; changed only by `set_helper_mode`.
+static REAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+fn externally_managed() -> bool {
+    std::env::var("VOIDFORGE_HELPER_SOCKET").is_ok() || std::env::var("VOIDFORGE_HELPER_ADDR").is_ok()
+}
 
 fn token() -> Result<String, String> {
-    if let Some((_, t)) = LAUNCHED.get() {
+    if let Some((_, t)) = LAUNCHED.lock().unwrap().as_ref() {
         return Ok(t.clone());
     }
     let f = std::env::var("VOIDFORGE_HELPER_TOKEN_FILE").map_err(|_| "VOIDFORGE_HELPER_TOKEN_FILE is not set".to_string())?;
@@ -39,13 +45,14 @@ fn rand_token() -> Result<String, String> {
 }
 
 /// Starts the privileged helper through the OS elevation mechanism (polkit `pkexec` on Linux, UAC on Windows).
-/// Real mode is opt-in: it only happens when this process itself was started with VOIDFORGE_ALLOW_DESTRUCTIVE=1.
+/// Real mode is opt-in: this process was started with VOIDFORGE_ALLOW_DESTRUCTIVE=1, or the user switched it on in the app
+/// (`set_helper_mode`), which restarts the helper and therefore asks for the administrator password / UAC again.
 /// Returns ("unix:PATH" | "tcp:127.0.0.1:PORT", token).
 fn launch_helper() -> Result<(String, String), String> {
     let token = rand_token()?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let dir = exe.parent().ok_or("no exe dir")?;
-    let real = std::env::var("VOIDFORGE_ALLOW_DESTRUCTIVE").as_deref() == Ok("1");
+    let real = REAL.load(std::sync::atomic::Ordering::SeqCst);
     let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).map_err(|_| "no home directory")?;
     let out_root = std::path::Path::new(&home).join("VoidForge");
     std::fs::create_dir_all(&out_root).map_err(|e| e.to_string())?;
@@ -112,10 +119,12 @@ fn launch_helper() -> Result<(String, String), String> {
 }
 
 fn connect(app: &AppHandle) -> Result<Arc<Link>, String> {
-    if std::env::var("VOIDFORGE_HELPER_SOCKET").is_err() && std::env::var("VOIDFORGE_HELPER_ADDR").is_err() && LAUNCHED.get().is_none() {
-        let _ = LAUNCHED.set(launch_helper()?);
+    if !externally_managed() && LAUNCHED.lock().unwrap().is_none() {
+        let l = launch_helper()?;
+        *LAUNCHED.lock().unwrap() = Some(l);
     }
-    let (sock_env, addr_env) = match LAUNCHED.get() {
+    let launched = LAUNCHED.lock().unwrap().clone();
+    let (sock_env, addr_env) = match launched {
         Some((e, _)) if e.starts_with("unix:") => (Some(e[5..].to_string()), None),
         Some((e, _)) => (None, Some(e[4..].to_string())),
         None => (std::env::var("VOIDFORGE_HELPER_SOCKET").ok(), std::env::var("VOIDFORGE_HELPER_ADDR").ok()),
@@ -190,6 +199,41 @@ fn helper_call(app: AppHandle, relay: State<Relay>, request: Value) -> Result<Va
     send(&link, request)
 }
 
+/// Restarts the privileged helper in real or dry-run mode. Real mode needs a fresh elevation (password prompt / UAC): the
+/// user's explicit act of switching it on is what authorises destructive operations; the web content cannot do it silently
+/// because the elevation dialog is drawn by the operating system.
+/// Where recovered files and scan sessions go by default, and the OS the GUI runs on.
+#[tauri::command]
+fn app_info() -> Value {
+    let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_default();
+    let sep = if cfg!(windows) { "\\" } else { "/" };
+    serde_json::json!({ "out_root": format!("{home}{sep}VoidForge"), "platform": std::env::consts::OS })
+}
+
+#[tauri::command]
+fn set_helper_mode(relay: State<Relay>, real: bool) -> Result<Value, String> {
+    if externally_managed() {
+        return Err("the helper is managed externally; restart it yourself in the mode you want".into());
+    }
+    let old = relay.0.lock().unwrap().clone();
+    if let Some(link) = old {
+        let r = send(&link, json!({ "op": "shutdown" }))?;
+        if r["ok"] != json!(true) {
+            return Err(r["error"]["message"].as_str().unwrap_or("the helper refused to stop").to_string());
+        }
+        std::thread::sleep(Duration::from_millis(800));
+    }
+    *relay.0.lock().unwrap() = None;
+    *LAUNCHED.lock().unwrap() = None;
+    REAL.store(real, std::sync::atomic::Ordering::SeqCst);
+    let l = launch_helper().inspect_err(|_| {
+        // could not elevate (cancelled): the old helper is gone; the web content will see "not connected" and can retry
+    })?;
+    *LAUNCHED.lock().unwrap() = Some(l);
+    Ok(json!({ "restarted": true, "real": real }))
+}
+
 fn main() {
-    tauri::Builder::default().manage(Relay::default()).invoke_handler(tauri::generate_handler![helper_call]).run(tauri::generate_context!()).expect("error while running VoidForge");
+    REAL.store(std::env::var("VOIDFORGE_ALLOW_DESTRUCTIVE").as_deref() == Ok("1"), std::sync::atomic::Ordering::SeqCst);
+    tauri::Builder::default().manage(Relay::default()).invoke_handler(tauri::generate_handler![helper_call, set_helper_mode, app_info]).run(tauri::generate_context!()).expect("error while running VoidForge");
 }

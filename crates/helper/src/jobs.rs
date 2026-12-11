@@ -363,6 +363,11 @@ pub(crate) enum ReadOnlyJob {
         keep_paths: bool,
         verify_source: bool,
     },
+    Inspect {
+        source: Source,
+        cells: u32,
+        hash: bool,
+    },
 }
 
 pub(crate) fn start_readonly(
@@ -388,6 +393,7 @@ pub(crate) fn start_readonly(
             sh.out_path(session)?;
             ("recover_extract", source, Some(sh.out_path(dest)?))
         }
+        ReadOnlyJob::Inspect { source, .. } => ("inspect", source, None),
     };
     let (path, size, mounts, dev_id) = sh.source_device(source)?;
     if let Some(d) = &dest_check {
@@ -438,6 +444,32 @@ fn run_readonly(
         }
     };
     match j {
+        ReadOnlyJob::Inspect { cells, hash, .. } => {
+            let mut pending = String::new();
+            let mut from = 0usize;
+            let mut sent = Instant::now() - std::time::Duration::from_secs(1);
+            let rep = voidforge_core::inspect::inspect(
+                &src,
+                cells as usize,
+                hash,
+                cancel,
+                &mut |done, total, idx, class| {
+                    pending.push(class);
+                    if sent.elapsed().as_millis() >= 120 || done == total {
+                        sent = Instant::now();
+                        send(out, &json!({ "event": "progress", "job": job, "data": { "phase": "inspect", "done": done, "total": total, "overall_percent": done as f64 * 100.0 / total.max(1) as f64, "cells_from": from, "cells": pending } }).to_string());
+                        from = idx + 1;
+                        pending.clear();
+                    }
+                },
+            );
+            let status = if rep.cancelled {
+                "cancelled"
+            } else {
+                "completed"
+            };
+            Ok((status.into(), json!({ "report": rep })))
+        }
         ReadOnlyJob::Image { dest, .. } => {
             let d = sh.out_path(&dest).map_err(|f| f.msg)?;
             let rep = create_image(&src, &d, 4 << 20, cancel, &mut |a, b| prog("imaging", a, b))
@@ -509,7 +541,17 @@ fn run_readonly(
             } else {
                 None
             };
-            let rec = recover_files(&src, &sel, &d, keep_paths);
+            let mut rec = Vec::with_capacity(sel.len());
+            let total_bytes: u64 = sel.iter().map(|f| f.size).sum::<u64>().max(1);
+            let mut done_bytes = 0u64;
+            for (i, f) in sel.iter().enumerate() {
+                if cancel.load(Ordering::SeqCst) {
+                    break;
+                }
+                rec.extend(recover_files(&src, std::slice::from_ref(f), &d, keep_paths));
+                done_bytes += f.size;
+                send(out, &json!({ "event": "progress", "job": job, "data": { "phase": "extract", "overall_percent": done_bytes as f64 * 100.0 / total_bytes as f64, "files_done": i + 1, "files_total": sel.len(), "current": f.name, "ok": rec.last().is_some_and(|r| r.output.is_some()) } }).to_string());
+            }
             let after = if verify_source {
                 Some(hash_source(&src).map_err(|e| e.to_string())?)
             } else {
@@ -552,4 +594,72 @@ pub(crate) fn recover_list(sh: &Arc<Shared>, session: &str) -> Result<serde_json
     Ok(
         json!({ "files": files, "total": sess.files.len(), "partitions": sess.partitions, "warnings": sess.warnings }),
     )
+}
+
+/// First `max_bytes` of one found file, base64 encoded (for previews). Read-only; size-capped.
+pub(crate) fn recover_preview(
+    sh: &Arc<Shared>,
+    source: &Source,
+    session: &str,
+    id: u64,
+    max_bytes: u32,
+) -> Result<serde_json::Value, Fail> {
+    let sp = sh.out_path(session)?;
+    let sess = Session::load(&sp).map_err(|e| Fail {
+        code: "not_found",
+        msg: e.to_string(),
+    })?;
+    let Some(f) = sess.files.iter().find(|f| f.id == id) else {
+        return fail("not_found", "no such file in the session");
+    };
+    let (path, size, _, _) = sh.source_device(source)?;
+    let src = FileSource::open(&path, size).map_err(|e| Fail {
+        code: "internal",
+        msg: format!("cannot open source read-only: {e}"),
+    })?;
+    let data = voidforge_core::recover::extract::read_prefix(&src, f, max_bytes as usize);
+    Ok(
+        json!({ "id": id, "name": f.name, "kind": f.kind, "size": f.size, "bytes": data.len(), "truncated": (data.len() as u64) < f.size, "base64": b64(&data) }),
+    )
+}
+
+fn b64(d: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut o = String::with_capacity(d.len().div_ceil(3) * 4);
+    for c in d.chunks(3) {
+        let n = (c[0] as u32) << 16
+            | (*c.get(1).unwrap_or(&0) as u32) << 8
+            | *c.get(2).unwrap_or(&0) as u32;
+        o.push(T[(n >> 18) as usize & 63] as char);
+        o.push(T[(n >> 12) as usize & 63] as char);
+        o.push(if c.len() > 1 {
+            T[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        o.push(if c.len() > 2 {
+            T[n as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    o
+}
+
+#[cfg(test)]
+mod b64_tests {
+    #[test]
+    fn matches_rfc4648_vectors() {
+        for (i, e) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ] {
+            assert_eq!(super::b64(i.as_bytes()), e);
+        }
+    }
 }

@@ -19,6 +19,14 @@ function createTauri(): Backend {
       return (await invoke("helper_call", { request: req })) as Reply;
     },
     onEvent(cb) { void start(); listeners.add(cb); return () => listeners.delete(cb); },
+    async setMode(real) {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("set_helper_mode", { real });
+    },
+    async info() {
+      const { invoke } = await import("@tauri-apps/api/core");
+      return (await invoke("app_info")) as { out_root: string; platform: string };
+    },
   };
 }
 

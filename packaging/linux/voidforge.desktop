@@ -6,3 +6,8 @@ Exec=voidforge-gui
 Icon=voidforge
 Terminal=false
 Categories=System;Utility;
+Actions=real;
+
+[Desktop Action real]
+Name=VoidForge (modo real / real mode)
+Exec=env VOIDFORGE_ALLOW_DESTRUCTIVE=1 voidforge-gui

@@ -25,4 +25,20 @@ export interface Backend {
   name: "tauri" | "mock";
   call(req: Record<string, unknown>): Promise<Reply>;
   onEvent(cb: (e: HelperEvent) => void): () => void;
+  /** Restarts the privileged helper in real or dry-run mode (the OS asks for the administrator password / UAC). */
+  setMode(real: boolean): Promise<void>;
+  /** Where the app may write certificates, sessions and recovered files. */
+  info(): Promise<{ out_root: string; platform: string }>;
+}
+
+/** Cell classes of a surface inspection: 0 = all zero, 1 = all 0xFF, s = sparse/low entropy, d = high-entropy data, ? = unreadable. */
+export type CellClass = "0" | "1" | "s" | "d" | "?";
+export interface Sample { label: string; offset: number; hex: string; ascii: string }
+export interface InspectReport {
+  total_bytes: number; cell_bytes: number; cells: string; zero_bytes: number; ones_bytes: number; other_bytes: number; unreadable_bytes: number;
+  zero_percent: number; all_zero: boolean; entropy_bits: number; sha256: string | null; first_nonzero: number | null; samples: Sample[]; cancelled: boolean;
+}
+export interface FoundFile {
+  id: number; name: string; path: string; kind: string; size: number; quality: number; deleted: boolean; origin: "fs" | "carve" | "Fs" | "Carve";
+  modified_unix?: number | null; extents?: { offset: number; len: number }[]; note?: string;
 }

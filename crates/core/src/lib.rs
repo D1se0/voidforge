@@ -2,6 +2,7 @@
 pub mod audit;
 pub mod device;
 pub mod format;
+pub mod inspect;
 pub mod ipc;
 pub mod mock;
 pub mod platform;

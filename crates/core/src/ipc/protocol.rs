@@ -62,6 +62,8 @@ pub enum Request {
     },
     Ping,
     ListDevices,
+    /// Asks the helper process to exit (used by the GUI to restart it in another mode). Refused while jobs run.
+    Shutdown,
     /// Step 1 of any destructive operation. Nothing is touched; returns the summary the user must confirm.
     Prepare {
         action: Action,
@@ -95,6 +97,23 @@ pub enum Request {
     RecoverList {
         session: String,
     },
+    /// Read-only surface inspection (zero / 0xFF / data map, entropy, SHA-256): proves what a wipe left behind.
+    Inspect {
+        source: Source,
+        #[serde(default = "default_cells")]
+        cells: u32,
+        #[serde(default = "yes")]
+        hash: bool,
+    },
+    /// First bytes of one found file (base64) so the GUI can preview images/text before extracting.
+    RecoverPreview {
+        source: Source,
+        session: String,
+        /// Id of the file inside the session (not the request id).
+        file_id: u64,
+        #[serde(default = "default_preview")]
+        max_bytes: u32,
+    },
     RecoverExtract {
         source: Source,
         session: String,
@@ -112,6 +131,13 @@ pub enum Request {
 fn yes() -> bool {
     true
 }
+fn default_cells() -> u32 {
+    1024
+}
+fn default_preview() -> u32 {
+    256 * 1024
+}
+pub const MAX_PREVIEW: u32 = 1 << 20;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Envelope {
@@ -239,7 +265,7 @@ impl Request {
                     ));
                 }
             }
-            Request::Ping | Request::ListDevices | Request::Jobs => {}
+            Request::Ping | Request::ListDevices | Request::Jobs | Request::Shutdown => {}
             Request::Prepare { action } => match action {
                 Action::Wipe {
                     device_id,
@@ -340,6 +366,24 @@ impl Request {
                 }
             }
             Request::RecoverList { session } => validate_path(session, "session")?,
+            Request::Inspect { source, cells, .. } => {
+                validate_source(source)?;
+                if !(16..=8192).contains(cells) {
+                    return bad("cells must be 16..8192");
+                }
+            }
+            Request::RecoverPreview {
+                source,
+                session,
+                max_bytes,
+                ..
+            } => {
+                validate_source(source)?;
+                validate_path(session, "session")?;
+                if !(1..=MAX_PREVIEW).contains(max_bytes) {
+                    return bad("max_bytes must be 1..1048576");
+                }
+            }
             Request::RecoverExtract {
                 source,
                 session,
@@ -364,6 +408,7 @@ impl Request {
         match self {
             Request::Hello { .. } => "hello",
             Request::Ping => "ping",
+            Request::Shutdown => "shutdown",
             Request::ListDevices => "list_devices",
             Request::Prepare { .. } => "prepare",
             Request::Execute { .. } => "execute",
@@ -372,6 +417,8 @@ impl Request {
             Request::Image { .. } => "image",
             Request::RecoverScan { .. } => "recover_scan",
             Request::RecoverList { .. } => "recover_list",
+            Request::Inspect { .. } => "inspect",
+            Request::RecoverPreview { .. } => "recover_preview",
             Request::RecoverExtract { .. } => "recover_extract",
         }
     }
@@ -397,7 +444,12 @@ pub fn parse_line(line: &[u8]) -> Result<Envelope, ProtoError> {
     let extra_keys = v.as_object().is_some_and(|o| o.keys().any(|k| k != "op"));
     let req: Request =
         serde_json::from_value(v).map_err(|e| ProtoError::Malformed(e.to_string()))?;
-    if extra_keys && matches!(req, Request::Ping | Request::ListDevices | Request::Jobs) {
+    if extra_keys
+        && matches!(
+            req,
+            Request::Ping | Request::ListDevices | Request::Jobs | Request::Shutdown
+        )
+    {
         return Err(ProtoError::Malformed("unknown field".into()));
     }
     req.validate()?;

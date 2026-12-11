@@ -9,7 +9,7 @@ let bad = 0;
 try {
   await sleep(2500);
   const b = await chromium.launch(); const p = await b.newPage();
-  for (const tab of ["devices", "wipe", "format", "recover", "activity"]) {
+  for (const tab of ["devices", "wipe", "format", "verify", "recover", "activity"]) {
     await p.goto(`http://localhost:4174/?fast=1&tab=${tab}`); await p.waitForSelector("main"); await sleep(500);
     await p.evaluate(axe);
     const r = await p.evaluate(() => axe.run(document, { runOnly: ["wcag2a", "wcag2aa"] }));

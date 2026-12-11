@@ -567,3 +567,88 @@ fn audit_log_records_rejections_and_verifies() {
     );
     let _ = &h.sh;
 }
+
+#[test]
+fn inspect_proves_a_zeroed_image_and_streams_the_map() {
+    let mut h = harness(false, None, 0, 100);
+    h.hello();
+    let img = h.out("z.img");
+    std::fs::write(&img, vec![0u8; 4 << 20]).unwrap();
+    let r = h.call(json!({"op":"inspect","source":{"kind":"image","path":img},"cells":64}));
+    assert_eq!(r["ok"], true, "{r}");
+    let done = h.wait_job(r["result"]["job_id"].as_u64().unwrap());
+    assert_eq!(done["status"], "completed", "{done}");
+    let rep = &done["result"]["report"];
+    assert_eq!(rep["all_zero"], true);
+    assert_eq!(rep["zero_percent"], 100.0);
+    assert_eq!(rep["cells"].as_str().unwrap().len(), 64);
+    // the streamed progress events carry the same cells, in order, with no gaps
+    let mut map = String::new();
+    for e in h.events.iter().filter(|e| e["data"]["phase"] == "inspect") {
+        assert_eq!(
+            e["data"]["cells_from"].as_u64().unwrap() as usize,
+            map.len()
+        );
+        map.push_str(e["data"]["cells"].as_str().unwrap());
+    }
+    assert_eq!(map, rep["cells"].as_str().unwrap());
+    // a stray byte is found and the proof is refused
+    let mut d = vec![0u8; 4 << 20];
+    d[3_000_001] = 9;
+    std::fs::write(h.out("n.img"), &d).unwrap();
+    let r =
+        h.call(json!({"op":"inspect","source":{"kind":"image","path":h.out("n.img")},"cells":64}));
+    let done = h.wait_job(r["result"]["job_id"].as_u64().unwrap());
+    assert_eq!(done["result"]["report"]["all_zero"], false);
+    assert_eq!(done["result"]["report"]["first_nonzero"], 3_000_001);
+    // bounds
+    let r =
+        h.call(json!({"op":"inspect","source":{"kind":"image","path":h.out("n.img")},"cells":3}));
+    assert_eq!(H::code(&r), "invalid_parameter");
+}
+
+#[test]
+fn preview_returns_file_bytes_and_extraction_reports_progress() {
+    let mut h = harness(false, None, 0, 100);
+    h.hello();
+    let mut disk = vec![0u8; 2 << 20];
+    let mut pdf = b"%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\n".to_vec();
+    pdf.extend(vec![b'x'; 5000]);
+    pdf.extend(b"\ntrailer<<>>\nstartxref\n0\n%%EOF\n");
+    disk[512 * 100..512 * 100 + pdf.len()].copy_from_slice(&pdf);
+    let img = h.out("p.img");
+    std::fs::write(&img, &disk).unwrap();
+    let src = json!({"kind":"image","path":img});
+    let sess = h.out("sess/p.json");
+    let r = h.call(json!({"op":"recover_scan","source":src,"session":sess}));
+    h.wait_job(r["result"]["job_id"].as_u64().unwrap());
+    let l = h.call(json!({"op":"recover_list","session":sess}));
+    let id = l["result"]["files"][0]["id"].as_u64().unwrap();
+    let p = h.call(
+        json!({"op":"recover_preview","source":src,"session":sess,"file_id":id,"max_bytes":16}),
+    );
+    assert_eq!(p["ok"], true, "{p}");
+    assert_eq!(p["result"]["base64"], "JVBERi0xLjQKMSAwIG9iag=="); // "%PDF-1.4\n1 0 obj"
+    assert_eq!(p["result"]["truncated"], true);
+    let p = h.call(json!({"op":"recover_preview","source":src,"session":sess,"file_id":9999}));
+    assert_eq!(H::code(&p), "not_found");
+    let r = h.call(
+        json!({"op":"recover_extract","source":src,"session":sess,"dest":h.out("rec2"),"ids":[id]}),
+    );
+    let done = h.wait_job(r["result"]["job_id"].as_u64().unwrap());
+    assert_eq!(done["status"], "completed");
+    assert!(h.events.iter().any(|e| e["data"]["phase"] == "extract"
+        && e["data"]["files_done"] == 1
+        && e["data"]["overall_percent"] == 100.0));
+}
+
+#[test]
+fn shutdown_is_refused_unless_the_real_binary_enabled_it() {
+    let mut h = harness(false, None, 0, 100);
+    h.hello();
+    let r = h.call(json!({"op":"shutdown"}));
+    assert_eq!(H::code(&r), "forbidden");
+    // and it takes no parameters
+    let r = h.call(json!({"op":"shutdown","force":true}));
+    assert_eq!(H::code(&r), "bad_request");
+}
