@@ -1,0 +1,7 @@
+.env
+*.img
+*.vhdx
+target/
+node_modules/
+dist/
+/tmp/
