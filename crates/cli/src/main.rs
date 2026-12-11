@@ -1,7 +1,38 @@
-use voidforge_core::device::DeviceInfo;
-use voidforge_core::platform::system_provider;
-use voidforge_core::safety::{SafetyConfig, ENV_ALLOW};
+use std::path::{Path, PathBuf};
+use voidforge_core::audit::{AuditLog, NewEntry};
+use voidforge_core::device::{Bus, DeviceInfo};
+use voidforge_core::platform::{release_device, system_provider, SystemRunner};
+use voidforge_core::safety::{
+    Authorization, Caller, Confirmation, Guard, Mode, Operation, SafetyConfig, SafetyError,
+    ENV_ALLOW,
+};
 use voidforge_core::watch::Watcher;
+use voidforge_core::wipe::cert::Certificate;
+use voidforge_core::wipe::engine::*;
+use voidforge_core::wipe::files::{shred_path, wipe_free_space, ShredReport};
+use voidforge_core::wipe::hw::{self, HwMethod};
+use voidforge_core::wipe::{FileTarget, Method, NullTarget, Target};
+
+struct Args(Vec<String>);
+impl Args {
+    fn flag(&self, n: &str) -> bool {
+        self.0.iter().any(|a| a == n)
+    }
+    fn opt(&self, n: &str) -> Option<String> {
+        self.0
+            .iter()
+            .position(|a| a == n)
+            .and_then(|i| self.0.get(i + 1))
+            .cloned()
+    }
+    fn positional(&self) -> Option<String> {
+        self.0
+            .iter()
+            .skip(1)
+            .find(|a| !a.starts_with("--"))
+            .cloned()
+    }
+}
 
 fn with_protection(d: &DeviceInfo) -> serde_json::Value {
     let mut v = serde_json::to_value(d).expect("serialisable");
@@ -11,11 +42,307 @@ fn with_protection(d: &DeviceInfo) -> serde_json::Value {
     v
 }
 
+fn fail(msg: &str, json: bool, code: i32) -> ! {
+    if json {
+        println!("{}", serde_json::json!({ "event": "error", "error": msg }));
+    } else {
+        eprintln!("error: {msg}");
+    }
+    std::process::exit(code);
+}
+
+fn parse_size(s: &str) -> Result<usize, String> {
+    let l = s.trim().to_ascii_lowercase();
+    let (n, m) = match l.chars().last() {
+        Some('k') => (&l[..l.len() - 1], 1 << 10),
+        Some('m') => (&l[..l.len() - 1], 1 << 20),
+        Some('g') => (&l[..l.len() - 1], 1 << 30),
+        _ => (&l[..], 1),
+    };
+    n.parse::<usize>()
+        .map(|v| v * m)
+        .map_err(|_| format!("bad size '{s}'"))
+}
+
+fn parse_verify(s: &str) -> Result<VerifyMode, String> {
+    match s {
+        "none" => Ok(VerifyMode::None),
+        "last" => Ok(VerifyMode::LastPass),
+        "every" => Ok(VerifyMode::EveryPass),
+        o => o
+            .strip_prefix("sample:")
+            .and_then(|n| n.parse().ok())
+            .map(VerifyMode::Sample)
+            .ok_or_else(|| format!("bad --verify '{o}' (none|last|every|sample:N)")),
+    }
+}
+
+/// A device id/path known to the OS, or a raw image file.
+fn resolve(arg: &str) -> Result<DeviceInfo, String> {
+    let p = Path::new(arg);
+    if p.is_file() {
+        let abs = p.canonicalize().map_err(|e| e.to_string())?;
+        let size = std::fs::metadata(&abs).map_err(|e| e.to_string())?.len();
+        let stem = abs
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_ascii_uppercase())
+            .unwrap_or_default();
+        return Ok(DeviceInfo {
+            id: format!("IMG-{stem}"),
+            path: abs.to_string_lossy().into_owned(),
+            model: "Disk image".into(),
+            serial: None,
+            size_bytes: size,
+            bus: Bus::Image,
+            rotational: None,
+            removable: false,
+            partitions: vec![],
+            os_system_flag: false,
+        });
+    }
+    system_provider().get(arg).map_err(|e| e.to_string())
+}
+
+fn audit_path(a: &Args) -> PathBuf {
+    a.opt("--audit-log")
+        .or_else(|| std::env::var("VOIDFORGE_AUDIT_LOG").ok())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("voidforge-audit.jsonl"))
+}
+
+fn audit(
+    log: &mut Option<AuditLog>,
+    dev: &DeviceInfo,
+    op: &str,
+    method: &str,
+    mode: &str,
+    result: &str,
+    details: serde_json::Value,
+) {
+    if let Some(l) = log.as_mut() {
+        let _ = l.append(NewEntry {
+            device_id: &dev.id,
+            device_path: &dev.path,
+            operation: op,
+            method,
+            mode,
+            result,
+            details,
+        });
+    }
+}
+
+fn mode_str(m: Mode) -> &'static str {
+    match m {
+        Mode::DryRun => "dry-run",
+        Mode::Real => "real",
+        Mode::ReadOnly => "read-only",
+    }
+}
+
+fn cmd_wipe(a: &Args) {
+    let json = a.flag("--json");
+    let e = |m: &str| -> ! { fail(m, json, 1) };
+    let dev_arg = a
+        .opt("--device")
+        .unwrap_or_else(|| e("--device is required"));
+    let method = Method::parse(&a.opt("--method").unwrap_or_else(|| "zero".into()))
+        .unwrap_or_else(|m| e(&m));
+    let verify = parse_verify(&a.opt("--verify").unwrap_or_else(|| {
+        if a.flag("--verify") {
+            "last".into()
+        } else {
+            "none".into()
+        }
+    }))
+    .unwrap_or_else(|m| e(&m));
+    let verify = if a.opt("--verify").is_none() && a.flag("--verify") {
+        VerifyMode::LastPass
+    } else {
+        verify
+    };
+    let mut opts = WipeOptions::new(method.clone());
+    opts.verify = verify;
+    if let Some(b) = a.opt("--block-size") {
+        opts.block_size = parse_size(&b).unwrap_or_else(|m| e(&m));
+    }
+    let mut cfg = SafetyConfig::from_env();
+    cfg.cli_assume_yes = a.flag("--yes");
+    cfg.override_system = a.flag("--i-know-what-im-doing");
+    let guard = Guard::new(cfg);
+    let mut dev = resolve(&dev_arg).unwrap_or_else(|m| e(&m));
+    let conf = Confirmation {
+        acknowledged: a.opt("--confirm").is_some(),
+        typed_id: a.opt("--confirm").unwrap_or_default(),
+    };
+    let mut log = AuditLog::open(audit_path(a)).ok();
+
+    let mut release_needed = false;
+    let mut auth: Authorization = match guard.authorize(&dev, Operation::Wipe, Caller::Cli, &conf) {
+        Ok(x) => x,
+        Err(SafetyError::Protected { .. }) if a.flag("--release") && dev.releasable() => {
+            release_needed = true;
+            guard
+                .authorize(&dev.without_mounts(), Operation::Wipe, Caller::Cli, &conf)
+                .unwrap_or_else(|x| e(&x.to_string()))
+        }
+        Err(x) => {
+            audit(
+                &mut log,
+                &dev,
+                "wipe",
+                opts.method.info().id,
+                "blocked",
+                &x.to_string(),
+                serde_json::json!({}),
+            );
+            e(&x.to_string())
+        }
+    };
+    let mode = mode_str(auth.mode);
+    if release_needed {
+        let r = release_device(&SystemRunner, &auth, &dev).unwrap_or_else(|x| e(&x.to_string()));
+        if !json {
+            eprintln!("release: {}", r.join("; "));
+        }
+        audit(
+            &mut log,
+            &dev,
+            "release",
+            "-",
+            mode,
+            "ok",
+            serde_json::json!({ "commands": r }),
+        );
+        if auth.mode == Mode::Real {
+            // Re-list and re-authorise strictly: the device must now be free of any protection.
+            dev = resolve(&dev_arg).unwrap_or_else(|m| e(&m));
+            auth = guard
+                .authorize(&dev, Operation::Wipe, Caller::Cli, &conf)
+                .unwrap_or_else(|x| e(&x.to_string()));
+        }
+    }
+    audit(
+        &mut log,
+        &dev,
+        "wipe",
+        opts.method.info().id,
+        mode,
+        "started",
+        serde_json::json!({ "verify": format!("{:?}", opts.verify), "block_size": opts.block_size }),
+    );
+
+    let cp_path =
+        PathBuf::from(a.opt("--checkpoint").unwrap_or_else(|| {
+            format!("voidforge-{}.checkpoint.json", dev.id.to_ascii_lowercase())
+        }));
+    let resume = if a.flag("--resume") {
+        Some(load_checkpoint(&cp_path).unwrap_or_else(|x| e(&x.to_string())))
+    } else {
+        None
+    };
+    opts.checkpoint = (auth.mode == Mode::Real).then(|| cp_path.clone());
+
+    let ctrl = WipeControl::new();
+    let c2 = ctrl.clone();
+    let _ = ctrlc::set_handler(move || c2.cancel());
+
+    let mut target: Box<dyn Target> = if auth.mode == Mode::Real {
+        Box::new(
+            FileTarget::open(
+                Path::new(&auth.device_path),
+                !a.flag("--no-direct"),
+                Some(dev.size_bytes),
+            )
+            .unwrap_or_else(|x| e(&format!("cannot open {}: {x}", auth.device_path))),
+        )
+    } else {
+        Box::new(NullTarget(dev.size_bytes))
+    };
+    let mut cb = |p: &Progress| {
+        if json {
+            println!(
+                "{}",
+                serde_json::json!({ "event": "progress", "progress": p })
+            );
+        } else {
+            eprint!(
+                "\r[{}/{}] {:?} {:5.1}%  {:7.1} MB/s  ETA {}s   ",
+                p.pass,
+                p.passes,
+                p.phase,
+                p.overall_percent,
+                p.mb_per_s,
+                p.eta_secs.unwrap_or(0)
+            );
+        }
+    };
+    let report = run_wipe(target.as_mut(), &auth, &opts, &ctrl, resume, &mut cb)
+        .unwrap_or_else(|x| e(&x.to_string()));
+    if !json {
+        eprintln!();
+    }
+    audit(
+        &mut log,
+        &dev,
+        "wipe",
+        &report.method,
+        mode,
+        &format!("{:?}", report.status),
+        serde_json::json!({ "bytes_written": report.bytes_written, "verification_ok": report.verification.ok, "sha256": report.verification.final_sha256, "failed_blocks": report.failed_blocks.len() }),
+    );
+
+    let key = std::env::var("VOIDFORGE_CERT_KEY").ok();
+    let cert = Certificate::new(&dev, &report, key.as_deref().map(str::as_bytes));
+    if let Some(p) = a.opt("--cert") {
+        std::fs::write(
+            &p,
+            serde_json::to_string_pretty(&cert).expect("serialisable"),
+        )
+        .unwrap_or_else(|x| e(&x.to_string()));
+        if a.flag("--cert-pdf") {
+            std::fs::write(Path::new(&p).with_extension("pdf"), cert.to_pdf())
+                .unwrap_or_else(|x| e(&x.to_string()));
+        }
+    }
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({ "event": "report", "report": report })
+        );
+    } else {
+        println!(
+            "{:?}: {} pass(es), {} bytes, {:.1} MB/s, verification ok={} sha256={}",
+            report.status,
+            report.passes,
+            report.bytes_written,
+            report.avg_mb_per_s,
+            report.verification.ok,
+            report
+                .verification
+                .final_sha256
+                .clone()
+                .unwrap_or_else(|| "-".into())
+        );
+    }
+    std::process::exit(match report.status {
+        Status::Completed | Status::DryRun => 0,
+        Status::CompletedWithErrors => 3,
+        Status::Cancelled | Status::Aborted(_) => 4,
+    });
+}
+
+fn file_guard(a: &Args) -> Guard {
+    let mut cfg = SafetyConfig::from_env();
+    cfg.cli_assume_yes = a.flag("--yes");
+    Guard::new(cfg)
+}
+
 fn main() {
     let cfg = SafetyConfig::from_env();
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let json = args.iter().any(|a| a == "--json");
-    match args.first().map(String::as_str) {
+    let a = Args(std::env::args().skip(1).collect());
+    let json = a.flag("--json");
+    match a.0.first().map(String::as_str) {
         Some("status") | None => {
             let out = serde_json::json!({
                 "version": voidforge_core::VERSION,
@@ -24,6 +351,32 @@ fn main() {
                 "test_mode": cfg.test_devices.is_some(),
             });
             println!("{out}");
+        }
+        Some("methods") => {
+            let all = [
+                "zero",
+                "one",
+                "random",
+                "dod",
+                "dod-ece",
+                "schneier",
+                "gutmann",
+                "hmg-baseline",
+                "hmg-enhanced",
+                "nist-clear",
+                "headers",
+            ];
+            let v: Vec<_> = all
+                .iter()
+                .map(|m| {
+                    let i = Method::parse(m).expect("known").info();
+                    serde_json::json!({ "id": i.id, "passes": i.passes, "ssd_suitable": i.ssd_suitable, "description": i.description })
+                })
+                .collect();
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&v).expect("serialisable")
+            );
         }
         Some("list") => match system_provider().list() {
             Ok(devs) if json => {
@@ -50,36 +403,140 @@ fn main() {
                     );
                 }
             }
-            Err(e) => fail(&e.to_string(), json),
+            Err(e) => fail(&e.to_string(), json, 1),
         },
         Some("watch") => {
             let p = system_provider();
-            let mut w = Watcher::new(p.as_ref()).unwrap_or_else(|e| {
-                fail(&e.to_string(), true);
-                unreachable!()
-            });
+            let mut w = Watcher::new(p.as_ref()).unwrap_or_else(|e| fail(&e.to_string(), true, 1));
             loop {
                 std::thread::sleep(std::time::Duration::from_secs(1));
                 match w.poll() {
                     Ok(evs) => evs.iter().for_each(|e| {
                         println!("{}", serde_json::to_string(e).expect("serialisable"))
                     }),
-                    Err(e) => fail(&e.to_string(), true),
+                    Err(e) => fail(&e.to_string(), true, 1),
                 }
             }
         }
-        Some(other) => {
-            eprintln!("unknown command: {other}");
-            std::process::exit(2);
+        Some("wipe") => cmd_wipe(&a),
+        Some("hw-caps") => {
+            let dev = resolve(
+                &a.opt("--device")
+                    .unwrap_or_else(|| fail("--device is required", json, 1)),
+            )
+            .unwrap_or_else(|e| fail(&e, json, 1));
+            #[cfg(not(windows))]
+            let caps = hw::detect_linux(&SystemRunner, &dev, Path::new("/sys/block"));
+            #[cfg(windows)]
+            let caps = {
+                let no = hw::Capability { supported: false, reason: "hardware erase detection on Windows: use Clear-Disk / Optimize-Volume -ReTrim".into() };
+                hw::HwCapabilities {
+                    discard: no.clone(),
+                    ata_secure_erase: no.clone(),
+                    ata_enhanced_erase: no.clone(),
+                    nvme_format: no.clone(),
+                    nvme_sanitize_block: no.clone(),
+                    nvme_sanitize_crypto: no,
+                }
+            };
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&caps).expect("serialisable")
+            );
         }
+        Some("hw-erase") => {
+            let dev = resolve(
+                &a.opt("--device")
+                    .unwrap_or_else(|| fail("--device is required", json, 1)),
+            )
+            .unwrap_or_else(|e| fail(&e, json, 1));
+            let m = match a.opt("--method").unwrap_or_default().as_str() {
+                "discard" => HwMethod::Discard,
+                "ata" => HwMethod::AtaSecureErase,
+                "ata-enhanced" => HwMethod::AtaEnhancedErase,
+                "nvme-format" => HwMethod::NvmeFormat,
+                "nvme-format-crypto" => HwMethod::NvmeFormatCrypto,
+                "nvme-sanitize-block" => HwMethod::NvmeSanitizeBlock,
+                "nvme-sanitize-crypto" => HwMethod::NvmeSanitizeCrypto,
+                o => fail(&format!("unknown hw method '{o}'"), json, 1),
+            };
+            let mut cfg = SafetyConfig::from_env();
+            cfg.cli_assume_yes = a.flag("--yes");
+            let conf = Confirmation {
+                acknowledged: a.opt("--confirm").is_some(),
+                typed_id: a.opt("--confirm").unwrap_or_default(),
+            };
+            let auth = Guard::new(cfg)
+                .authorize(&dev, Operation::Wipe, Caller::Cli, &conf)
+                .unwrap_or_else(|e| fail(&e.to_string(), json, 1));
+            #[cfg(not(windows))]
+            let caps = hw::detect_linux(&SystemRunner, &dev, Path::new("/sys/block"));
+            #[cfg(windows)]
+            let caps: hw::HwCapabilities = fail("hw-erase is Linux-only for now", json, 1);
+            let mut log = AuditLog::open(audit_path(&a)).ok();
+            let res = hw::run(&SystemRunner, &auth, &dev, m, &caps);
+            audit(
+                &mut log,
+                &dev,
+                "hw-erase",
+                &format!("{m:?}"),
+                mode_str(auth.mode),
+                if res.is_ok() { "ok" } else { "error" },
+                serde_json::json!({ "detail": format!("{res:?}") }),
+            );
+            match res {
+                Ok(l) => println!(
+                    "{}",
+                    serde_json::json!({ "mode": mode_str(auth.mode), "commands": l })
+                ),
+                Err(e) => fail(&e, json, 1),
+            }
+        }
+        Some("shred") => {
+            let path = a
+                .positional()
+                .unwrap_or_else(|| fail("usage: shred <path> [--method M]", json, 1));
+            let method = Method::parse(&a.opt("--method").unwrap_or_else(|| "dod".into()))
+                .unwrap_or_else(|m| fail(&m, json, 1));
+            let auth = file_guard(&a)
+                .authorize_path(&path)
+                .unwrap_or_else(|e| fail(&e.to_string(), json, 1));
+            let mut rep = ShredReport::default();
+            shred_path(&auth, &method, &mut rep).unwrap_or_else(|e| fail(&e.to_string(), json, 1));
+            println!(
+                "{}",
+                serde_json::json!({ "mode": mode_str(auth.mode), "report": rep })
+            );
+        }
+        Some("free-space") => {
+            let path = a
+                .positional()
+                .unwrap_or_else(|| fail("usage: free-space <dir> [--method M]", json, 1));
+            let method = Method::parse(&a.opt("--method").unwrap_or_else(|| "zero".into()))
+                .unwrap_or_else(|m| fail(&m, json, 1));
+            let auth = file_guard(&a)
+                .authorize_path(&path)
+                .unwrap_or_else(|e| fail(&e.to_string(), json, 1));
+            let n = wipe_free_space(&auth, &method, &mut |_| {})
+                .unwrap_or_else(|e| fail(&e.to_string(), json, 1));
+            println!(
+                "{}",
+                serde_json::json!({ "mode": mode_str(auth.mode), "bytes_written": n })
+            );
+        }
+        Some("cert-verify") => {
+            let p = a
+                .positional()
+                .unwrap_or_else(|| fail("usage: cert-verify <cert.json>", json, 1));
+            let c: Certificate = serde_json::from_str(
+                &std::fs::read_to_string(&p).unwrap_or_else(|e| fail(&e.to_string(), json, 1)),
+            )
+            .unwrap_or_else(|e| fail(&e.to_string(), json, 1));
+            let key = std::env::var("VOIDFORGE_CERT_KEY").ok();
+            let ok = c.verify(key.as_deref().map(str::as_bytes));
+            println!("{}", serde_json::json!({ "valid": ok }));
+            std::process::exit(if ok { 0 } else { 1 });
+        }
+        Some(other) => fail(&format!("unknown command: {other}"), json, 2),
     }
-}
-
-fn fail(msg: &str, json: bool) {
-    if json {
-        println!("{}", serde_json::json!({ "error": msg }));
-    } else {
-        eprintln!("error: {msg}");
-    }
-    std::process::exit(1);
 }

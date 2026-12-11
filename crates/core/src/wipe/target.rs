@@ -341,3 +341,20 @@ impl<T: Target> Target for FaultyTarget<T> {
         self.inner.flush()
     }
 }
+
+/// Size-only target for dry-runs: any actual I/O is a bug and fails loudly.
+pub struct NullTarget(pub u64);
+impl Target for NullTarget {
+    fn size(&self) -> u64 {
+        self.0
+    }
+    fn write_at(&mut self, _: u64, _: &[u8]) -> io::Result<()> {
+        Err(io::Error::other("NullTarget: I/O attempted in dry-run"))
+    }
+    fn read_at(&mut self, _: u64, _: &mut [u8]) -> io::Result<()> {
+        Err(io::Error::other("NullTarget: I/O attempted in dry-run"))
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}

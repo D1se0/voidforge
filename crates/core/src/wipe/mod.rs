@@ -9,4 +9,4 @@ pub mod target;
 
 pub use engine::*;
 pub use method::{Method, PassKind, PassSpec};
-pub use target::{FileTarget, MemTarget, Target};
+pub use target::{FileTarget, MemTarget, NullTarget, Target};

@@ -55,3 +55,51 @@ pub fn system_provider() -> Box<dyn DeviceProvider> {
         Box::new(linux::LinuxProvider::new(SystemRunner))
     }
 }
+
+use crate::device::DeviceInfo;
+use crate::safety::{Authorization, Mode, Operation};
+
+/// Releases ordinary mounts of a device so it can be written raw. Needs a Real wipe authorization
+/// computed for the device *as if released*; refuses anything protected beyond plain mounts.
+/// Linux: `umount`. Windows: `Clear-Disk` (drops the partition table; the disk is about to be wiped anyway).
+pub fn release_device(
+    runner: &dyn CommandRunner,
+    auth: &Authorization,
+    dev: &DeviceInfo,
+) -> Result<Vec<String>, DeviceError> {
+    let err = |m: &str| DeviceError::Enumeration(m.to_string());
+    if auth.operation != Operation::Wipe || auth.device_path != dev.path {
+        return Err(err("authorization does not match device"));
+    }
+    if !dev.releasable() {
+        return Err(err("device has protections other than ordinary mounts"));
+    }
+    let mut cmds: Vec<String> = vec![];
+    if let Some(n) = dev
+        .path
+        .to_ascii_uppercase()
+        .strip_prefix(r"\\.\PHYSICALDRIVE")
+    {
+        let n: u32 = n.parse().map_err(|_| err("bad drive number"))?;
+        cmds.push(format!(
+            "Clear-Disk -Number {n} -RemoveData -RemoveOEM -Confirm:$false"
+        ));
+        if auth.mode == Mode::Real {
+            runner.run(
+                "powershell",
+                &["-NoProfile", "-NonInteractive", "-Command", &cmds[0]],
+                None,
+            )?;
+        }
+    } else {
+        for p in &dev.partitions {
+            for mp in p.mountpoints.iter().filter(|m| !m.trim().is_empty()) {
+                cmds.push(format!("umount {mp}"));
+                if auth.mode == Mode::Real {
+                    runner.run("umount", &[mp.as_str()], None)?;
+                }
+            }
+        }
+    }
+    Ok(cmds)
+}
