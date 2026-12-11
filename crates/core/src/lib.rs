@@ -2,6 +2,8 @@
 pub mod audit;
 pub mod device;
 pub mod mock;
+pub mod platform;
 pub mod safety;
+pub mod watch;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
