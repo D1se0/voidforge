@@ -1,10 +1,15 @@
+#[cfg(unix)]
 use proptest::prelude::*;
 use sha2::{Digest, Sha256};
 use std::sync::atomic::AtomicBool;
 use voidforge_core::recover::carve::{carve, CarveOptions};
 use voidforge_core::recover::extract::{extract_file, safe_name};
-use voidforge_core::recover::image::{create_image, hash_source};
-use voidforge_core::recover::session::{dedup, recover_files, run_scan, ScanOptions, Session};
+use voidforge_core::recover::image::create_image;
+#[cfg(unix)]
+use voidforge_core::recover::image::hash_source;
+#[cfg(unix)]
+use voidforge_core::recover::session::recover_files;
+use voidforge_core::recover::session::{dedup, run_scan, ScanOptions, Session};
 use voidforge_core::recover::sig::{all_types, SIGS};
 use voidforge_core::recover::source::{check_destination, FileSource, MemSource, ReadOnlySource};
 use voidforge_core::recover::{Extent, FoundFile, Origin};

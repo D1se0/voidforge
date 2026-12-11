@@ -11,7 +11,9 @@ use voidforge_core::watch::Watcher;
 use voidforge_core::wipe::cert::Certificate;
 use voidforge_core::wipe::engine::*;
 use voidforge_core::wipe::files::{shred_path, wipe_free_space, ShredReport};
-use voidforge_core::wipe::hw::{self, HwMethod};
+use voidforge_core::wipe::hw;
+#[cfg(not(windows))]
+use voidforge_core::wipe::hw::HwMethod;
 use voidforge_core::wipe::{FileTarget, Method, NullTarget, Target};
 
 mod recover_cmd;
@@ -613,6 +615,7 @@ fn main() {
                     .unwrap_or_else(|| fail("--device is required", json, 1)),
             )
             .unwrap_or_else(|e| fail(&e, json, 1));
+            let _ = &dev;
             #[cfg(not(windows))]
             let caps = hw::detect_linux(&SystemRunner, &dev, Path::new("/sys/block"));
             #[cfg(windows)]
@@ -632,6 +635,9 @@ fn main() {
                 serde_json::to_string_pretty(&caps).expect("serialisable")
             );
         }
+        #[cfg(windows)]
+        Some("hw-erase") => fail("hw-erase is Linux-only for now", json, 1),
+        #[cfg(not(windows))]
         Some("hw-erase") => {
             let dev = resolve(
                 &a.opt("--device")
@@ -657,10 +663,7 @@ fn main() {
             let auth = Guard::new(cfg)
                 .authorize(&dev, Operation::Wipe, Caller::Cli, &conf)
                 .unwrap_or_else(|e| fail(&e.to_string(), json, 1));
-            #[cfg(not(windows))]
             let caps = hw::detect_linux(&SystemRunner, &dev, Path::new("/sys/block"));
-            #[cfg(windows)]
-            let caps: hw::HwCapabilities = fail("hw-erase is Linux-only for now", json, 1);
             let mut log = AuditLog::open(audit_path(&a)).ok();
             let res = hw::run(&SystemRunner, &auth, &dev, m, &caps);
             audit(
