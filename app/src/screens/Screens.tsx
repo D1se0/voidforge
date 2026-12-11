@@ -32,7 +32,7 @@ export function WipeScreen() {
         <div className="grid gap-4 md:grid-cols-2">
           <label className="block"><span className="label">{t("method")}</span>
             <select className={field} value={method} onChange={(e) => setMethod(e.target.value)}>
-              {["zero", "random", "dod-short", "dod-5220", "gutmann", "schneier", "hmg-is5"].map((m) => <option key={m}>{m}</option>)}
+              {["zero", "one", "random", "nist-clear", "dod", "dod-ece", "schneier", "gutmann", "hmg-baseline", "hmg-enhanced", "headers"].map((m) => <option key={m}>{m}</option>)}
             </select></label>
           <label className="block"><span className="label">{t("verify")}</span>
             <select className={field} value={verify} onChange={(e) => setVerify(e.target.value)}>
@@ -55,7 +55,7 @@ export function FormatScreen() {
         <div className="grid gap-4 md:grid-cols-2">
           <label className="block"><span className="label">{t("template")}</span>
             <select className={field} value={template} onChange={(e) => setTemplate(e.target.value)}>
-              {["usb-universal", "windows-ntfs", "linux-ext4", "linux-btrfs", "mac-compatible"].map((m) => <option key={m}>{m}</option>)}
+              {["usb-universal", "linux-disk", "windows-disk", "bootable-usb"].map((m) => <option key={m}>{m}</option>)}
             </select></label>
           <label className="flex items-center gap-2 self-end"><input type="checkbox" className="accent-orange-500" checked={full} onChange={(e) => setFull(e.target.checked)} />{t("full_format")}</label>
         </div>

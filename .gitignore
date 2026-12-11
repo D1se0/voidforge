@@ -19,3 +19,7 @@ app/src-tauri/gen
 .tauri.log
 *.log
 dist/
+.deploy/
+site/node_modules
+site/dist
+site/shots/
