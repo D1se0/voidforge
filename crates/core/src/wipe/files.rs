@@ -104,7 +104,8 @@ fn shred_rec(path: &Path, method: &Method, rep: &mut ShredReport) -> io::Result<
 }
 
 /// Fills all free space under `dir` with each pass of `method`, then deletes the filler files.
-/// Existing data is untouched. Returns bytes written per run (all passes).
+/// Existing data is untouched. When a large write hits ENOSPC the write size is halved down to
+/// 4 KiB, so the last scattered free blocks are overwritten too. Returns bytes written (all passes).
 pub fn wipe_free_space(
     auth: &FileAuthorization,
     method: &Method,
@@ -113,33 +114,45 @@ pub fn wipe_free_space(
     if auth.mode != Mode::Real {
         return Ok(0);
     }
+    const MIN_CHUNK: usize = 4096;
     let dir = Path::new(&auth.path);
     let mut total = 0u64;
     let mut buf = vec![0u8; BLOCK];
     for spec in method.passes() {
         let mut files = vec![];
         let mut idx = 0u64;
+        let mut chunk = BLOCK;
         'fill: loop {
             let p = dir.join(format!(".voidforge-fill-{idx}"));
             idx += 1;
             let mut f = match OpenOptions::new().write(true).create_new(true).open(&p) {
                 Ok(f) => f,
-                Err(e) if is_full(&e) => break,
+                Err(e) if is_full(&e) => {
+                    if chunk > MIN_CHUNK {
+                        chunk /= 2;
+                        continue;
+                    }
+                    break;
+                }
                 Err(e) => return cleanup_err(files, e),
             };
             files.push(p);
             let mut off = 0u64;
             while off < (1 << 30) {
-                spec.fill(off, &mut buf);
-                match f.write_all(&buf) {
-                    Ok(()) => {
-                        off += BLOCK as u64;
-                        total += BLOCK as u64;
+                spec.fill(off, &mut buf[..chunk]);
+                match f.write(&buf[..chunk]) {
+                    Ok(n) => {
+                        off += n as u64;
+                        total += n as u64;
                         progress(total);
                     }
                     Err(e) if is_full(&e) => {
-                        let _ = f.sync_all();
-                        break 'fill;
+                        if chunk > MIN_CHUNK {
+                            chunk /= 2;
+                        } else {
+                            let _ = f.sync_all();
+                            break 'fill;
+                        }
                     }
                     Err(e) => return cleanup_err(files, e),
                 }

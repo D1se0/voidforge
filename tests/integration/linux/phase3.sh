@@ -86,13 +86,13 @@ echo "[F] free-space wipe and shredder on a mounted ext4 loop"
 L=$(mkloop 128 random); sudo mkfs.ext4 -q "$L"; mkdir -p "$TMP/mnt"; sudo chmod 777 "$TMP/mnt"; sudo mount "$L" "$TMP/mnt"; sudo chmod 777 "$TMP/mnt"
 python3 -c "open('$TMP/mnt/old_secret.bin','wb').write(b'TOPSECRETDATA'*400000)"; echo keepme > "$TMP/mnt/keep.txt"; sync
 sudo rm "$TMP/mnt/old_secret.bin"; sync
-sudo umount "$TMP/mnt"; BEFORE=$(sudo grep -ac TOPSECRETDATA "$L"); sudo mount "$L" "$TMP/mnt"
+sudo umount "$TMP/mnt"; BEFORE=$(sudo grep -abo TOPSECRETDATA "$L" | wc -l); sudo mount "$L" "$TMP/mnt"
 echo "    deleted-but-recoverable marker count before: $BEFORE"
 W "$L" free-space "$TMP/mnt" --method zero --yes | tee "$TMP/fs.json" >/dev/null
 check "free-space wrote data" "python3 -c \"import json;assert json.load(open('$TMP/fs.json'))['bytes_written']>50_000_000\""
 check "existing file untouched" "[ \"\$(cat $TMP/mnt/keep.txt)\" = keepme ]"
 check "filler files cleaned up" "[ -z \"\$(ls -A $TMP/mnt | grep voidforge-fill)\" ]"
-sudo umount "$TMP/mnt"; AFTER=$(sudo grep -ac TOPSECRETDATA "$L" || true); sudo mount "$L" "$TMP/mnt"
+sudo umount "$TMP/mnt"; AFTER=$(sudo grep -abo TOPSECRETDATA "$L" | wc -l); [ "$AFTER" -gt 0 ] && { echo "    remaining marker offsets:"; sudo grep -abo TOPSECRETDATA "$L" | head -3; sudo dumpe2fs -h "$L" 2>/dev/null | grep -iE "free blocks|reserved block"; }; sudo mount "$L" "$TMP/mnt"
 check "deleted secret no longer in raw device ($BEFORE -> $AFTER)" "[ $BEFORE -gt 0 ] && [ ${AFTER:-0} -eq 0 ]"
 python3 -c "open('$TMP/mnt/shred_me.bin','wb').write(b'SHREDSECRET'*300000)"; sync
 W "$L" shred "$TMP/mnt/shred_me.bin" --method dod --yes >/dev/null
