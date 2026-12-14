@@ -36,7 +36,13 @@ jobs:
           GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
         run: |
           if [ -n "$SIGN_PFX_BASE64" ] && [ -n "$GPG_PRIVATE_KEY" ]; then
-            echo "$SIGN_PFX_BASE64" | base64 -d > "$RUNNER_TEMP/codesign.pfx"
+            # secrets pasted from a terminal often carry a trailing newline / spaces: strip them
+            SIGN_PFX_PASSWORD=$(printf '%s' "$SIGN_PFX_PASSWORD" | tr -d '\r\n\t ')
+            printf '%s' "$SIGN_PFX_BASE64" | tr -d '\r\n\t ' | base64 -d > "$RUNNER_TEMP/codesign.pfx"
+            if ! PW="$SIGN_PFX_PASSWORD" openssl pkcs12 -in "$RUNNER_TEMP/codesign.pfx" -noout -passin env:PW 2>/dev/null; then
+              echo "::error::SIGN_PFX_PASSWORD does not open SIGN_PFX_BASE64. Non-secret fingerprints to compare with your local files: password length=${#SIGN_PFX_PASSWORD} (expected 30), pfx sha256 prefix=$(sha256sum "$RUNNER_TEMP/codesign.pfx" | cut -c1-16) (expected 7957c1398ea1c4d5), pfx bytes=$(stat -c %s "$RUNNER_TEMP/codesign.pfx")"
+              exit 1
+            fi
             echo "SIGN_PFX=$RUNNER_TEMP/codesign.pfx" >> "$GITHUB_ENV"
             echo "SIGN_PFX_PASSWORD=$SIGN_PFX_PASSWORD" >> "$GITHUB_ENV"
             echo "$GPG_PRIVATE_KEY" | gpg --batch --import
