@@ -154,18 +154,125 @@ pub fn parse_lsblk(json: &str) -> Result<Vec<DeviceInfo>, DeviceError> {
     Ok(devs)
 }
 
+/// Hot-plug safety: `DISK-N` is the position in the listing, so plugging a disk in could renumber the others between
+/// the moment the user looks at the list and the moment an operation is prepared. This registry remembers which id each
+/// physical disk got the first time it was seen and never reuses an id while the process lives; the first listing keeps
+/// the plain ordinal numbering.
+#[derive(Default)]
+pub struct IdRegistry {
+    seen: Vec<(String, u32)>,
+}
+
+fn disk_key(d: &DeviceInfo) -> String {
+    match &d.serial {
+        Some(s) => format!("serial:{s}:{}", d.size_bytes),
+        None => format!("path:{}:{}:{}", d.path, d.model, d.size_bytes),
+    }
+}
+
+impl IdRegistry {
+    pub fn stabilise(&mut self, devs: &mut [DeviceInfo]) {
+        let first = self.seen.is_empty();
+        for d in devs.iter_mut().filter(|d| d.id.starts_with("DISK-")) {
+            let key = disk_key(d);
+            let n = match self.seen.iter().find(|(k, _)| *k == key) {
+                Some((_, n)) => *n,
+                None => {
+                    let n = if first {
+                        d.id[5..].parse().unwrap_or(0)
+                    } else {
+                        self.seen.iter().map(|(_, n)| n + 1).max().unwrap_or(0)
+                    };
+                    self.seen.push((key, n));
+                    n
+                }
+            };
+            d.id = format!("DISK-{n}");
+        }
+    }
+}
+
+pub type SharedIds = std::sync::Arc<std::sync::Mutex<IdRegistry>>;
+
 pub struct LinuxProvider<R: CommandRunner> {
     runner: R,
+    ids: SharedIds,
 }
 
 impl<R: CommandRunner> LinuxProvider<R> {
     pub fn new(runner: R) -> Self {
-        LinuxProvider { runner }
+        LinuxProvider {
+            runner,
+            ids: Default::default(),
+        }
+    }
+    /// Provider sharing one id registry across instances (the helper builds a provider per request).
+    pub fn with_ids(runner: R, ids: SharedIds) -> Self {
+        LinuxProvider { runner, ids }
     }
 }
 
 impl<R: CommandRunner> DeviceProvider for LinuxProvider<R> {
     fn list(&self) -> Result<Vec<DeviceInfo>, DeviceError> {
-        parse_lsblk(&self.runner.run("lsblk", LSBLK_ARGS, None)?)
+        let mut devs = parse_lsblk(&self.runner.run("lsblk", LSBLK_ARGS, None)?)?;
+        self.ids
+            .lock()
+            .map_err(|_| DeviceError::Enumeration("id registry poisoned".into()))?
+            .stabilise(&mut devs);
+        Ok(devs)
+    }
+}
+
+#[cfg(test)]
+mod id_tests {
+    use super::*;
+
+    fn disk(id: &str, path: &str, serial: &str) -> DeviceInfo {
+        DeviceInfo {
+            id: id.into(),
+            path: path.into(),
+            model: "M".into(),
+            serial: Some(serial.into()),
+            size_bytes: 100,
+            bus: Bus::Sata,
+            rotational: None,
+            removable: false,
+            partitions: vec![],
+            os_system_flag: false,
+        }
+    }
+
+    #[test]
+    fn plugging_a_disk_never_renumbers_the_others() {
+        let mut reg = IdRegistry::default();
+        let mut a = vec![
+            disk("DISK-0", "/dev/sda", "AAA"),
+            disk("DISK-1", "/dev/sdb", "BBB"),
+        ];
+        reg.stabilise(&mut a);
+        assert_eq!((a[0].id.as_str(), a[1].id.as_str()), ("DISK-0", "DISK-1"));
+        // a new disk that sorts BEFORE sdb shifts the ordinals of the plain listing
+        let mut b = vec![
+            disk("DISK-0", "/dev/sda", "AAA"),
+            disk("DISK-1", "/dev/sdaa", "NEW"),
+            disk("DISK-2", "/dev/sdb", "BBB"),
+        ];
+        reg.stabilise(&mut b);
+        assert_eq!(b[0].id, "DISK-0");
+        assert_eq!(b[2].id, "DISK-1", "sdb keeps its id");
+        assert_eq!(b[1].id, "DISK-2", "the new disk gets a fresh id");
+        // unplug and replug: the same disk comes back with the same id, ids are never reused
+        let mut c = vec![
+            disk("DISK-0", "/dev/sda", "AAA"),
+            disk("DISK-1", "/dev/sdb", "BBB"),
+        ];
+        reg.stabilise(&mut c);
+        assert_eq!(c[1].id, "DISK-1");
+        let mut d = vec![
+            disk("DISK-0", "/dev/sda", "AAA"),
+            disk("DISK-1", "/dev/sdc", "ZZZ"),
+        ];
+        reg.stabilise(&mut d);
+        assert_eq!(d[1].id, "DISK-3");
     }
 }

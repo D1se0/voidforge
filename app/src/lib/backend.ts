@@ -1,4 +1,4 @@
-import type { Backend, HelperEvent, Reply } from "./types";
+import type { Backend, Elevation, HelperEvent, Reply } from "./types";
 import { createMock } from "./mock";
 
 /** Real backend: the Tauri (unprivileged) process relays JSON lines to the helper; it never touches a disk. */
@@ -19,9 +19,21 @@ function createTauri(): Backend {
       return (await invoke("helper_call", { request: req })) as Reply;
     },
     onEvent(cb) { void start(); listeners.add(cb); return () => listeners.delete(cb); },
-    async setMode(real) {
+    async setMode(real, password) {
       const { invoke } = await import("@tauri-apps/api/core");
-      await invoke("set_helper_mode", { real });
+      await invoke("set_helper_mode", { real, password: password ?? null });
+    },
+    async elevation() {
+      const { invoke } = await import("@tauri-apps/api/core");
+      return (await invoke("elevation_status")) as Elevation;
+    },
+    async elevate(method, password) {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("elevate", { method, password: password ?? null });
+    },
+    async quit() {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("quit");
     },
     async info() {
       const { invoke } = await import("@tauri-apps/api/core");

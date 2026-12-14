@@ -27,6 +27,13 @@ try {
   await p.getByRole("button", { name: /Fotos/ }).first().click(); await p.getByText("boda.png").click(); await p.waitForSelector("img[alt='boda.png']"); await sleep(500); await shot("09-recover");
   await p.getByRole("button", { name: /Formato/ }).click(); await shot("10-format");
 
+  // ---- v1.2: start-up privileges dialog, hot-plug toast, disk type chips + SMART health
+  const g = await b.newPage({ viewport: { width: 1360, height: 900 } });
+  await g.goto(base + "?fast=1&gate=1&tab=devices"); await g.waitForSelector("role=dialog"); await g.selectOption("nav select", "es").catch(() => {}); await sleep(600); await g.screenshot({ path: `${out}21-elevation-gate.png` });
+  await g.getByRole("button", { name: /contraseña de sudo|sudo password/i }).click(); await sleep(500); await g.screenshot({ path: `${out}22-elevation-sudo.png` });
+  const h = await b.newPage({ viewport: { width: 1360, height: 900 } });
+  await h.goto(base + "?fast=1&tab=devices&plug=1500"); await h.waitForSelector("text=DISK-2"); await h.selectOption("nav select", "es"); await h.waitForSelector("text=DISK-3", { timeout: 15000 }); await sleep(500); await h.screenshot({ path: `${out}23-hotplug-new-disk.png` });
+  await h.getByRole("button", { name: /Leer salud/i }).first().click().catch(() => {}); await sleep(900); await h.screenshot({ path: `${out}24-disk-health.png` });
   // ---- phase 10: real mode, unlock, verification, recovery explorer (fresh page: fast wipe speed)
   const q = await b.newPage({ viewport: { width: 1360, height: 900 } });
   const shot2 = (n) => q.screenshot({ path: `${out}${n}.png` });

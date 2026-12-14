@@ -3,22 +3,84 @@
 //! arbitrary places (`/etc/cron.d`, startup folders...). Output is confined to per-user "output roots".
 use std::path::{Path, PathBuf};
 
+/// `\\?\C:\x` -> `C:\x` (Windows `canonicalize` returns verbatim paths, which never `starts_with` a normal path).
+fn plain(p: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let s = p.to_string_lossy().into_owned();
+        if let Some(r) = s.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{r}"));
+        }
+        if let Some(r) = s.strip_prefix(r"\\?\") {
+            return PathBuf::from(r);
+        }
+    }
+    p
+}
+
 pub fn canonical_roots(roots: &[PathBuf]) -> Vec<PathBuf> {
-    roots.iter().filter_map(|r| r.canonicalize().ok()).collect()
+    roots
+        .iter()
+        .filter_map(|r| r.canonicalize().ok())
+        .map(plain)
+        .collect()
+}
+
+/// Canonical form of `p` even if its tail does not exist yet: the longest existing ancestor is canonicalised (this
+/// resolves `..`, symlinks, 8.3 short names and the verbatim prefix) and the remaining components are appended as is.
+fn canonical_prefix(p: &Path) -> PathBuf {
+    let mut tail: Vec<std::ffi::OsString> = vec![];
+    let mut cur = p.to_path_buf();
+    loop {
+        if let Ok(c) = cur.canonicalize() {
+            let mut out = plain(c);
+            for t in tail.iter().rev() {
+                out.push(t);
+            }
+            return out;
+        }
+        match (cur.file_name().map(|n| n.to_os_string()), cur.parent()) {
+            (Some(n), Some(par)) => {
+                tail.push(n);
+                cur = par.to_path_buf();
+            }
+            _ => return p.to_path_buf(),
+        }
+    }
+}
+
+#[cfg(windows)]
+fn under(p: &Path, root: &Path) -> bool {
+    // NTFS paths are case-insensitive
+    let lc = |x: &Path| PathBuf::from(x.to_string_lossy().to_lowercase());
+    lc(p).starts_with(lc(root))
+}
+#[cfg(not(windows))]
+fn under(p: &Path, root: &Path) -> bool {
+    p.starts_with(root)
 }
 
 /// Returns the (not yet created) absolute path if it lies strictly inside an output root and no component
 /// below the root is a symlink.
 pub fn resolve_output(raw: &str, roots: &[PathBuf]) -> Result<PathBuf, String> {
-    let p = PathBuf::from(raw);
+    // components with `..` are refused before any normalisation could hide them
+    if Path::new(raw).components().any(|c| {
+        matches!(
+            c,
+            std::path::Component::ParentDir | std::path::Component::CurDir
+        )
+    }) {
+        return Err("path contains '.' or '..'".into());
+    }
+    let p = canonical_prefix(Path::new(raw));
     let roots = canonical_roots(roots);
-    let Some(root) = roots.iter().find(|r| p.starts_with(r)) else {
+    let Some(root) = roots.iter().find(|r| under(&p, r)) else {
         return Err("path is outside the allowed output folders".into());
     };
-    if p == *root {
+    if p.components().count() == root.components().count() {
         return Err("path must be a sub-folder or file inside the output folder".into());
     }
-    let rel = p.strip_prefix(root).map_err(|e| e.to_string())?;
+    let rel: PathBuf = p.components().skip(root.components().count()).collect();
     let mut cur = root.clone();
     for c in rel.components() {
         match c {
@@ -77,4 +139,44 @@ pub fn user_can_read(path: &Path, uid: Option<u32>) -> bool {
 #[cfg(not(unix))]
 pub fn user_can_read(path: &Path, _uid: Option<u32>) -> bool {
     path.is_file()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_nested_new_paths_and_mixed_separators_rejects_escapes() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("VoidForge");
+        std::fs::create_dir_all(&root).unwrap();
+        let roots = vec![root.clone()];
+        // GUI builds "<root>/sessions/x.json" with forward slashes even on Windows
+        let ok = format!("{}/sessions/a-1.json", root.display());
+        assert!(
+            resolve_output(&ok, &roots).is_ok(),
+            "{:?}",
+            resolve_output(&ok, &roots)
+        );
+        assert!(resolve_output(&format!("{}/recovered-DISK-1", root.display()), &roots).is_ok());
+        assert!(resolve_output(&root.display().to_string(), &roots).is_err());
+        assert!(resolve_output(&format!("{}/../evil", root.display()), &roots).is_err());
+        assert!(resolve_output(&d.path().join("other").display().to_string(), &roots).is_err());
+        // sibling with the same prefix is not inside
+        assert!(resolve_output(&format!("{}2/x", root.display()), &roots).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_symlinks_below_the_root() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("out");
+        std::fs::create_dir_all(&root).unwrap();
+        std::os::unix::fs::symlink("/etc", root.join("link")).unwrap();
+        assert!(resolve_output(
+            &format!("{}/link/x", root.display()),
+            std::slice::from_ref(&root)
+        )
+        .is_err());
+    }
 }

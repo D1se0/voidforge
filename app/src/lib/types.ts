@@ -3,6 +3,20 @@ export interface Device {
   id: string; path: string; model: string; serial?: string | null; size_bytes: number; bus: string;
   rotational?: boolean | null; removable: boolean; partitions: Partition[];
   protected: boolean; protection_reasons: unknown[]; releasable: boolean;
+  profile?: Profile;
+}
+export type DiskKind = "hdd" | "ssd" | "nvme" | "usb_flash" | "usb_hdd" | "sd_card" | "virtual" | "file_backed" | "unknown";
+export interface Advice { level: "good" | "info" | "warn"; code: string }
+export interface Profile {
+  kind: DiskKind; tags: string[]; recommended_wipe: string; recommended_hw?: string | null; discouraged_wipe: string[];
+  wipe: Advice[]; format: Advice[]; recover: Advice[];
+}
+export interface HealthAttr { id: number; name: string; value?: number | null; worst?: number | null; threshold?: number | null; raw: string; failing: boolean }
+export interface Health {
+  available: boolean; source: string; reason?: string | null; overall: "ok" | "warning" | "failing" | "unknown"; findings: string[];
+  temperature_c?: number | null; power_on_hours?: number | null; power_cycles?: number | null; wear_percent?: number | null; spare_percent?: number | null;
+  media_errors?: number | null; reallocated_sectors?: number | null; pending_sectors?: number | null; unsafe_shutdowns?: number | null; bytes_written?: number | null;
+  attributes: HealthAttr[];
 }
 export interface Progress {
   pass: number; passes: number; phase: string; pass_label?: string; bytes_done: number; bytes_total: number;
@@ -26,7 +40,13 @@ export interface Backend {
   call(req: Record<string, unknown>): Promise<Reply>;
   onEvent(cb: (e: HelperEvent) => void): () => void;
   /** Restarts the privileged helper in real or dry-run mode (the OS asks for the administrator password / UAC). */
-  setMode(real: boolean): Promise<void>;
+  setMode(real: boolean, password?: string): Promise<void>;
+  /** Is a privileged helper running, and which ways of starting one this machine offers (polkit / sudo / uac). */
+  elevation(): Promise<Elevation>;
+  /** Starts the privileged helper. Rejects with a stable code (`wrong_password`, `cancelled`, `no_agent`...). */
+  elevate(method: string, password?: string): Promise<void>;
+  /** Closes the application. */
+  quit(): Promise<void>;
   /** Where the app may write certificates, sessions and recovered files. */
   info(): Promise<{ out_root: string; platform: string }>;
 }
@@ -42,3 +62,5 @@ export interface FoundFile {
   id: number; name: string; path: string; kind: string; size: number; quality: number; deleted: boolean; origin: "fs" | "carve" | "Fs" | "Carve";
   modified_unix?: number | null; extents?: { offset: number; len: number }[]; note?: string;
 }
+
+export interface Elevation { ready: boolean; externally_managed?: boolean; platform: string; methods: string[]; method?: string | null; real?: boolean; is_root?: boolean }

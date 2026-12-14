@@ -3,6 +3,7 @@ import { useApp } from "../lib/state";
 import { useI18n } from "../lib/i18n";
 import { DeviceCard } from "../components/DeviceCard";
 import { Badge } from "../components/ui";
+import { AdvicePanel } from "../components/Advice";
 import { Wizard } from "./Wizard";
 
 const field = "mt-1 w-full rounded-sm border border-carbon-500 bg-carbon-900 px-3 py-2 font-mono text-steel-200 focus:border-ember-500";
@@ -27,8 +28,10 @@ export function WipeScreen() {
   return (
     <Wizard title={t("nav_wipe")} label="wipe"
       buildAction={(d) => ({ kind: "wipe", device_id: d.id, method, verify, release })}
-      options={() => (
+      options={(d) => (
         <div className="grid gap-4 md:grid-cols-2">
+          <div className="md:col-span-2"><AdvicePanel advice={d.profile?.wipe ?? []} hw={d.profile?.recommended_hw} discouraged={d.profile?.discouraged_wipe.includes(method) ? method : undefined}
+            onUseRecommended={() => setMethod(d.profile?.recommended_wipe ?? "zero")} /></div>
           <label className="block"><span className="label">{t("method")}</span>
             <select className={field} value={method} onChange={(e) => setMethod(e.target.value)}>
               {["zero", "one", "random", "nist-clear", "dod", "dod-ece", "schneier", "gutmann", "hmg-baseline", "hmg-enhanced", "headers"].map((m) => <option key={m}>{m}</option>)}
@@ -50,8 +53,9 @@ export function FormatScreen() {
   return (
     <Wizard title={t("nav_format")} label="format"
       buildAction={(d) => ({ kind: "format", device_id: d.id, template, full, release: true })}
-      options={() => (
+      options={(d) => (
         <div className="grid gap-4 md:grid-cols-2">
+          <div className="md:col-span-2"><AdvicePanel advice={d.profile?.format ?? []} /></div>
           <label className="block"><span className="label">{t("template")}</span>
             <select className={field} value={template} onChange={(e) => setTemplate(e.target.value)}>
               {["usb-universal", "linux-disk", "windows-disk", "bootable-usb"].map((m) => <option key={m}>{m}</option>)}

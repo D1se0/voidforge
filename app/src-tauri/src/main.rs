@@ -44,84 +44,105 @@ fn rand_token() -> Result<String, String> {
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
-/// Starts the privileged helper through the OS elevation mechanism (polkit `pkexec` on Linux, UAC on Windows).
-/// Real mode is opt-in: this process was started with VOIDFORGE_ALLOW_DESTRUCTIVE=1, or the user switched it on in the app
-/// (`set_helper_mode`), which restarts the helper and therefore asks for the administrator password / UAC again.
-/// Returns ("unix:PATH" | "tcp:127.0.0.1:PORT", token).
-fn launch_helper() -> Result<(String, String), String> {
-    let token = rand_token()?;
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let dir = exe.parent().ok_or("no exe dir")?;
-    let real = REAL.load(std::sync::atomic::Ordering::SeqCst);
-    let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).map_err(|_| "no home directory")?;
+/// How the running helper was elevated ("polkit" | "sudo" | "uac"); a mode switch has to elevate again the same way.
+static METHOD: Mutex<Option<String>> = Mutex::new(None);
+
+fn user_dirs() -> Result<(String, std::path::PathBuf), String> {
+    let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).map_err(|_| "other: no home directory")?;
     let out_root = std::path::Path::new(&home).join("VoidForge");
     std::fs::create_dir_all(&out_root).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::process::{Command, Stdio};
-        let helper = ["voidforge-helper", "../lib/voidforge/voidforge-helper"].iter().map(|n| dir.join(n)).find(|p| p.exists()).ok_or("voidforge-helper not found next to the app")?;
-        // real (not effective) uid/gid of the person running the app: the only user the helper will serve
-        let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-        let field = |k: &str| status.lines().find(|l| l.starts_with(k)).and_then(|l| l.split_whitespace().nth(1)).unwrap_or("").to_string();
-        let (uid, gid) = (field("Uid:"), field("Gid:"));
-        if uid.is_empty() || uid == "0" {
-            return Err("refusing to run the GUI as root: start it as your normal user".into());
-        }
-        let rt = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
-        let sock = format!("{rt}/voidforge-helper-{uid}.sock");
-        let mut args = vec!["serve".to_string(), "--uid".into(), uid, "--gid".into(), gid, "--socket".into(), sock.clone(), "--audit-log".into(), "/var/log/voidforge/audit.jsonl".into(), "--output-root".into(), out_root.to_string_lossy().into_owned(), "--checkpoint-dir".into(), "/var/lib/voidforge/checkpoints".into()];
-        if real {
-            args.push("--allow-destructive".into());
-        }
-        let mut child = Command::new("pkexec").arg(std::fs::canonicalize(&helper).unwrap_or(helper)).args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| format!("cannot start pkexec: {e}"))?;
-        writeln!(child.stdin.take().ok_or("no stdin")?, "{token}").map_err(|e| e.to_string())?;
-        let mut out = BufReader::new(child.stdout.take().ok_or("no stdout")?);
-        let mut line = String::new();
-        // the user may still be typing the password: wait up to 2 minutes
-        out.read_line(&mut line).map_err(|e| e.to_string())?;
-        if !line.starts_with("LISTENING ") {
-            return Err("the helper did not start (authentication cancelled?)".into());
-        }
-        std::thread::spawn(move || {
-            let _ = child.wait();
-        });
-        Ok((line.trim()["LISTENING ".len()..].to_string(), token))
+    Ok((home, out_root))
+}
+
+/// Starts the privileged helper through an explicit, user-approved elevation (polkit dialog or sudo password typed in the
+/// app's own dialog on Linux, UAC on Windows). Real mode is opt-in: this process was started with
+/// VOIDFORGE_ALLOW_DESTRUCTIVE=1, or the user switched it on in the app (`set_helper_mode`).
+/// Returns ("unix:PATH" | "tcp:127.0.0.1:PORT", token). Errors start with a stable code (`wrong_password`, `cancelled`...).
+#[cfg(unix)]
+fn launch_helper(method: &str, mut password: Option<String>) -> Result<(String, String), String> {
+    use voidforge_helper::launch::{self, LaunchOpts, Method};
+    let token = rand_token()?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let dir = exe.parent().ok_or("other: no exe dir")?;
+    let real = REAL.load(std::sync::atomic::Ordering::SeqCst);
+    let (_home, out_root) = user_dirs()?;
+    let helper = ["voidforge-helper", "../lib/voidforge/voidforge-helper"].iter().map(|n| dir.join(n)).find(|p| p.exists()).ok_or("other: voidforge-helper not found next to the app")?;
+    // real (not effective) uid/gid of the person running the app: the only user the helper will serve
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let field = |k: &str| status.lines().find(|l| l.starts_with(k)).and_then(|l| l.split_whitespace().nth(1)).unwrap_or("").to_string();
+    let (uid, gid) = (field("Uid:"), field("Gid:"));
+    if uid.is_empty() || uid == "0" {
+        return Err("is_root: refusing to run the GUI as root: start it as your normal user".into());
     }
-    #[cfg(windows)]
-    {
-        let helper = dir.join("voidforge-helper.exe");
-        if !helper.exists() {
-            return Err("voidforge-helper.exe not found next to the app".into());
-        }
-        let base = std::path::Path::new(&std::env::var("LOCALAPPDATA").map_err(|_| "no LOCALAPPDATA")?).join("VoidForge");
-        std::fs::create_dir_all(&base).map_err(|e| e.to_string())?;
-        let (tf, af) = (base.join("helper.token"), base.join("helper.addr"));
-        let _ = std::fs::remove_file(&af);
-        std::fs::write(&tf, &token).map_err(|e| e.to_string())?; // per-user profile directory: ACL limits it to this user (and admins)
-        let pd = std::env::var("PROGRAMDATA").unwrap_or_else(|_| r"C:\ProgramData".into());
-        let vf = std::path::Path::new(&pd).join("VoidForge");
-        let mut args = format!("'serve','--token-file','{}','--announce-file','{}','--audit-log','{}','--output-root','{}','--checkpoint-dir','{}'", tf.display(), af.display(), vf.join("audit.jsonl").display(), out_root.display(), vf.join("checkpoints").display());
-        if real {
-            args.push_str(",'--allow-destructive'");
-        }
-        let ps = format!("Start-Process -Verb RunAs -WindowStyle Hidden -FilePath '{}' -ArgumentList {}", helper.display(), args);
-        std::process::Command::new("powershell").args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps]).spawn().map_err(|e| e.to_string())?;
-        for _ in 0..600 {
-            std::thread::sleep(Duration::from_millis(200));
-            if let Ok(l) = std::fs::read_to_string(&af) {
-                if l.starts_with("LISTENING ") {
-                    return Ok((l.trim()["LISTENING ".len()..].to_string(), token));
-                }
+    let rt = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
+    let m = Method::parse(method).ok_or("other: unknown elevation method")?;
+    let o = LaunchOpts {
+        helper: std::fs::canonicalize(&helper).unwrap_or(helper),
+        socket: format!("{rt}/voidforge-helper-{uid}.sock"),
+        uid,
+        gid,
+        out_root,
+        audit_log: "/var/log/voidforge/audit.jsonl".into(),
+        checkpoint_dir: "/var/lib/voidforge/checkpoints".into(),
+        real,
+        token_dir: std::path::PathBuf::from(&rt),
+        pkexec_prog: "pkexec".into(),
+        sudo_prog: "sudo".into(),
+        // the user may still be typing the password / reading the polkit dialog
+        timeout: Duration::from_secs(120),
+    };
+    let r = launch::launch(m, password.as_mut(), &o, &token);
+    if let Some(p) = password.as_mut() {
+        launch::scrub(p);
+    }
+    let (addr, mut child) = r.map_err(|e| e.to_string())?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    *METHOD.lock().unwrap() = Some(m.name().to_string());
+    Ok((addr, token))
+}
+
+#[cfg(windows)]
+fn launch_helper(_method: &str, _password: Option<String>) -> Result<(String, String), String> {
+    let token = rand_token()?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let dir = exe.parent().ok_or("other: no exe dir")?;
+    let real = REAL.load(std::sync::atomic::Ordering::SeqCst);
+    let (_home, out_root) = user_dirs()?;
+    let helper = dir.join("voidforge-helper.exe");
+    if !helper.exists() {
+        return Err("other: voidforge-helper.exe not found next to the app".into());
+    }
+    let base = std::path::Path::new(&std::env::var("LOCALAPPDATA").map_err(|_| "other: no LOCALAPPDATA")?).join("VoidForge");
+    std::fs::create_dir_all(&base).map_err(|e| e.to_string())?;
+    let (tf, af) = (base.join("helper.token"), base.join("helper.addr"));
+    let _ = std::fs::remove_file(&af);
+    std::fs::write(&tf, &token).map_err(|e| e.to_string())?; // per-user profile directory: ACL limits it to this user (and admins)
+    let pd = std::env::var("PROGRAMDATA").unwrap_or_else(|_| r"C:\ProgramData".into());
+    let vf = std::path::Path::new(&pd).join("VoidForge");
+    let mut args = format!("'serve','--token-file','{}','--announce-file','{}','--audit-log','{}','--output-root','{}','--checkpoint-dir','{}'", tf.display(), af.display(), vf.join("audit.jsonl").display(), out_root.display(), vf.join("checkpoints").display());
+    if real {
+        args.push_str(",'--allow-destructive'");
+    }
+    let ps = format!("Start-Process -Verb RunAs -WindowStyle Hidden -FilePath '{}' -ArgumentList {}", helper.display(), args);
+    std::process::Command::new("powershell").args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps]).spawn().map_err(|e| e.to_string())?;
+    for _ in 0..600 {
+        std::thread::sleep(Duration::from_millis(200));
+        if let Ok(l) = std::fs::read_to_string(&af) {
+            if l.starts_with("LISTENING ") {
+                *METHOD.lock().unwrap() = Some("uac".into());
+                return Ok((l.trim()["LISTENING ".len()..].to_string(), token));
             }
         }
-        Err("the helper did not start (UAC cancelled?)".into())
     }
+    Err("cancelled: the helper did not start (UAC cancelled?)".into())
 }
 
 fn connect(app: &AppHandle) -> Result<Arc<Link>, String> {
     if !externally_managed() && LAUNCHED.lock().unwrap().is_none() {
-        let l = launch_helper()?;
-        *LAUNCHED.lock().unwrap() = Some(l);
+        // the user must approve the elevation first (see `elevate`): never pop a password prompt behind their back
+        return Err("not_elevated".into());
     }
     let launched = LAUNCHED.lock().unwrap().clone();
     let (sock_env, addr_env) = match launched {
@@ -199,21 +220,65 @@ fn helper_call(app: AppHandle, relay: State<Relay>, request: Value) -> Result<Va
     send(&link, request)
 }
 
-/// Restarts the privileged helper in real or dry-run mode. Real mode needs a fresh elevation (password prompt / UAC): the
-/// user's explicit act of switching it on is what authorises destructive operations; the web content cannot do it silently
-/// because the elevation dialog is drawn by the operating system.
 /// Where recovered files and scan sessions go by default, and the OS the GUI runs on.
 #[tauri::command]
 fn app_info() -> Value {
     let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_default();
     let sep = if cfg!(windows) { "\\" } else { "/" };
-    serde_json::json!({ "out_root": format!("{home}{sep}VoidForge"), "platform": std::env::consts::OS })
+    json!({ "out_root": format!("{home}{sep}VoidForge"), "platform": std::env::consts::OS })
 }
 
 #[tauri::command]
-fn set_helper_mode(relay: State<Relay>, real: bool) -> Result<Value, String> {
+fn quit(app: AppHandle) {
+    app.exit(0);
+}
+
+/// What the start-up dialog needs: is a helper already running, and which elevation methods this machine offers.
+#[tauri::command]
+fn elevation_status() -> Value {
+    #[cfg(unix)]
+    let (methods, is_root) = (voidforge_helper::launch::available_methods(), std::fs::read_to_string("/proc/self/status").unwrap_or_default().lines().any(|l| l.starts_with("Uid:") && l.split_whitespace().nth(1) == Some("0")));
+    #[cfg(windows)]
+    let (methods, is_root) = (vec!["uac"], false);
+    let ready = externally_managed() || LAUNCHED.lock().unwrap().is_some();
+    json!({
+        "ready": ready,
+        "externally_managed": externally_managed(),
+        "platform": std::env::consts::OS,
+        "methods": methods,
+        "method": METHOD.lock().unwrap().clone(),
+        "real": REAL.load(std::sync::atomic::Ordering::SeqCst),
+        "is_root": is_root,
+    })
+}
+
+/// Runs on the user's explicit click in the start-up dialog. `password` is only used by the sudo method, goes straight to
+/// `sudo -S` and is zeroed afterwards.
+#[tauri::command]
+fn elevate(relay: State<Relay>, method: String, password: Option<String>) -> Result<Value, String> {
     if externally_managed() {
-        return Err("the helper is managed externally; restart it yourself in the mode you want".into());
+        return Ok(json!({ "ready": true }));
+    }
+    if LAUNCHED.lock().unwrap().is_some() {
+        return Ok(json!({ "ready": true }));
+    }
+    *relay.0.lock().unwrap() = None;
+    let l = launch_helper(&method, password)?;
+    *LAUNCHED.lock().unwrap() = Some(l);
+    Ok(json!({ "ready": true }))
+}
+
+/// Restarts the privileged helper in real or dry-run mode. Real mode needs a fresh elevation (password prompt / UAC): the
+/// user's explicit act of switching it on is what authorises destructive operations; the web content cannot do it silently
+/// because the elevation dialog is drawn by the operating system (or is our own password dialog, for sudo).
+#[tauri::command]
+fn set_helper_mode(relay: State<Relay>, real: bool, password: Option<String>) -> Result<Value, String> {
+    if externally_managed() {
+        return Err("other: the helper is managed externally; restart it yourself in the mode you want".into());
+    }
+    let method = METHOD.lock().unwrap().clone().unwrap_or_else(|| if cfg!(windows) { "uac".into() } else { "polkit".into() });
+    if method == "sudo" && password.as_deref().unwrap_or("").is_empty() {
+        return Err("need_password".into());
     }
     let old = relay.0.lock().unwrap().clone();
     if let Some(link) = old {
@@ -226,14 +291,13 @@ fn set_helper_mode(relay: State<Relay>, real: bool) -> Result<Value, String> {
     *relay.0.lock().unwrap() = None;
     *LAUNCHED.lock().unwrap() = None;
     REAL.store(real, std::sync::atomic::Ordering::SeqCst);
-    let l = launch_helper().inspect_err(|_| {
-        // could not elevate (cancelled): the old helper is gone; the web content will see "not connected" and can retry
-    })?;
+    // could not elevate (cancelled / wrong password): the old helper is gone; the GUI shows the start-up dialog again
+    let l = launch_helper(&method, password)?;
     *LAUNCHED.lock().unwrap() = Some(l);
     Ok(json!({ "restarted": true, "real": real }))
 }
 
 fn main() {
     REAL.store(std::env::var("VOIDFORGE_ALLOW_DESTRUCTIVE").as_deref() == Ok("1"), std::sync::atomic::Ordering::SeqCst);
-    tauri::Builder::default().manage(Relay::default()).invoke_handler(tauri::generate_handler![helper_call, set_helper_mode, app_info]).run(tauri::generate_context!()).expect("error while running VoidForge");
+    tauri::Builder::default().manage(Relay::default()).invoke_handler(tauri::generate_handler![helper_call, set_helper_mode, app_info, elevation_status, elevate, quit]).run(tauri::generate_context!()).expect("error while running VoidForge");
 }

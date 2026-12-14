@@ -1,17 +1,40 @@
-import type { Backend, Device, FoundFile, HelperEvent, Reply } from "./types";
+import type { Advice, Backend, Device, FoundFile, Health, HelperEvent, Profile, Reply } from "./types";
 import { SAMPLE_PNG_B64 } from "./sample-png";
 
 const GiB = 1 << 30;
+const A = (level: Advice["level"], code: string): Advice => ({ level, code });
+const SOLID = ["gutmann", "dod", "dod-ece", "schneier", "hmg-enhanced"];
+export const PROFILES: Record<string, Profile> = {
+  nvme: { kind: "nvme", tags: ["NVMe", "flash", "TRIM", "wear-levelling"], recommended_wipe: "zero", recommended_hw: "nvme-sanitize-block", discouraged_wipe: SOLID,
+    wipe: [A("warn", "ssd_overwrite_unreliable"), A("good", "nvme_prefer_sanitize"), A("info", "ssd_multipass_wears"), A("info", "ssd_verify_after")], format: [A("info", "ssd_quick_format_trim")], recover: [A("warn", "ssd_trim_kills_recovery")] },
+  virtual: { kind: "virtual", tags: ["virtual"], recommended_wipe: "zero", recommended_hw: null, discouraged_wipe: SOLID,
+    wipe: [A("info", "virtual_thin_provisioned"), A("info", "virtual_one_pass_enough")], format: [], recover: [A("good", "hdd_recover_good")] },
+  usb_flash: { kind: "usb_flash", tags: ["removable", "USB", "flash", "wear-levelling"], recommended_wipe: "zero", recommended_hw: null, discouraged_wipe: ["gutmann", "dod-ece", "schneier"],
+    wipe: [A("warn", "flash_overwrite_unreliable"), A("info", "flash_two_passes_verify"), A("info", "flash_destroy_if_sensitive")], format: [A("info", "flash_quick_format_ok")], recover: [A("good", "flash_recover_often_possible")] },
+  hdd: { kind: "hdd", tags: ["HDD", "magnetic", "SATA"], recommended_wipe: "zero", recommended_hw: null, discouraged_wipe: [],
+    wipe: [A("good", "hdd_overwrite_effective"), A("info", "hdd_single_pass_enough"), A("info", "hdd_slow_large")], format: [A("info", "hdd_full_format_checks_surface")], recover: [A("good", "hdd_recover_good")] },
+};
 export const MOCK_DEVICES: Device[] = [
   { id: "DISK-0", path: "/dev/nvme0n1", model: "Forge NVMe 512", serial: "SYS0000AAAA", size_bytes: 512 * GiB, bus: "nvme", rotational: false, removable: false,
     partitions: [{ index: 1, size_bytes: 512 << 20, fs: "vfat", mountpoints: ["/boot/efi"], is_efi: true }, { index: 2, size_bytes: 500 * GiB, fs: "ext4", mountpoints: ["/"] }],
-    protected: true, protection_reasons: ["OsSystemFlag", "EfiPartition(1)", "SystemMount(\"/\")"], releasable: false },
+    protected: true, protection_reasons: ["OsSystemFlag", "EfiPartition(1)", "SystemMount(\"/\")"], releasable: false, profile: PROFILES.nvme },
   { id: "DISK-1", path: "/dev/sdb", model: "Test Disk 20G", serial: "TST1234WXYZ", size_bytes: 20 * GiB, bus: "virtual", rotational: false, removable: false,
-    partitions: [{ index: 1, size_bytes: 20 * GiB - (1 << 20), fs: "ntfs", label: "Data", mountpoints: [] }], protected: false, protection_reasons: [], releasable: true },
+    partitions: [{ index: 1, size_bytes: 20 * GiB - (1 << 20), fs: "ntfs", label: "Data", mountpoints: [] }], protected: false, protection_reasons: [], releasable: true, profile: PROFILES.virtual },
   { id: "DISK-2", path: "/dev/sdc", model: "USB Flash 64G", serial: "USB98765FEDC", size_bytes: 64 * GiB, bus: "usb", rotational: false, removable: true,
     partitions: [{ index: 1, size_bytes: 64 * GiB - (1 << 20), fs: "exfat", label: "STICK", mountpoints: ["/media/stick"] }],
-    protected: true, protection_reasons: [{ kind: "in_use", detail: "/media/stick" }], releasable: true },
+    protected: true, protection_reasons: [{ kind: "in_use", detail: "/media/stick" }], releasable: true, profile: PROFILES.usb_flash },
 ];
+/** A disk that "gets plugged in" while the app is running (hot-plug demo / tests): an ageing SATA HDD with warnings. */
+export const HOTPLUG_DEVICE: Device = { id: "DISK-3", path: "/dev/sdd", model: "WDC WD10EZEX 1TB", serial: "WD-WCC3F0HOTPL", size_bytes: 931 * GiB, bus: "sata", rotational: true, removable: false,
+  partitions: [{ index: 1, size_bytes: 931 * GiB - (1 << 20), fs: "ntfs", label: "Backup", mountpoints: [] }], protected: false, protection_reasons: [], releasable: true, profile: PROFILES.hdd };
+const HEALTHS: Record<string, Health> = {
+  "DISK-0": { available: true, source: "smartctl", overall: "ok", findings: [], temperature_c: 38, power_on_hours: 3120, power_cycles: 412, wear_percent: 3, spare_percent: 100, media_errors: 0, unsafe_shutdowns: 11, bytes_written: 18_400_000_000_000, attributes: [] },
+  "DISK-1": { available: false, source: "smartctl", reason: "this drive does not expose SMART (virtual disk, some USB bridges or RAID)", overall: "unknown", findings: [], attributes: [] },
+  "DISK-2": { available: false, source: "smartctl", reason: "this drive does not expose SMART (virtual disk, some USB bridges or RAID)", overall: "unknown", findings: [], attributes: [] },
+  "DISK-3": { available: true, source: "smartctl", overall: "warning", findings: ["pending_sectors", "reallocated_sectors"], temperature_c: 41, power_on_hours: 38210, power_cycles: 2210, reallocated_sectors: 120, pending_sectors: 8, wear_percent: undefined,
+    attributes: [{ id: 5, name: "Reallocated_Sector_Ct", value: 88, worst: 88, threshold: 36, raw: "120", failing: false }, { id: 9, name: "Power_On_Hours", value: 56, worst: 56, threshold: 0, raw: "38210", failing: false }, { id: 197, name: "Current_Pending_Sector", value: 100, worst: 100, threshold: 0, raw: "8", failing: false }, { id: 194, name: "Temperature_Celsius", value: 59, worst: 40, threshold: 0, raw: "41", failing: false }] },
+};
+export type MockBackend = Backend & { plug(): void; unplug(): void };
 
 const T = (s: string) => btoa(s);
 const MOCK_FILES: FoundFile[] = [
@@ -43,7 +66,12 @@ export function dirtyMap(cells: number, seed = 7): string {
 }
 
 /** In-browser stand-in for the helper (dev server, screenshots, Storybook, tests). Same message shapes as the real protocol. */
-export function createMock(opts: { speedMiBs?: number; delaySecs?: number; tickMs?: number } = {}): Backend {
+/** `elevated: false` simulates a fresh start: the helper is not running until `elevate()` succeeds (sudo password: "secret"). */
+export function createMock(opts: { speedMiBs?: number; delaySecs?: number; tickMs?: number; elevated?: boolean; methods?: string[]; polkit?: "ok" | "cancel" | "no_agent" } = {}): MockBackend {
+  let elevated = opts.elevated ?? true;
+  let method: string | null = elevated ? "polkit" : null;
+  const methods = opts.methods ?? ["polkit", "sudo"];
+  let devs: Device[] = [...MOCK_DEVICES];
   const listeners = new Set<(e: HelperEvent) => void>();
   const emit = (e: HelperEvent) => listeners.forEach((l) => l(e));
   let nextJob = 1;
@@ -60,17 +88,37 @@ export function createMock(opts: { speedMiBs?: number; delaySecs?: number; tickM
 
   return {
     name: "mock",
+    plug() { if (!devs.some((d) => d.id === HOTPLUG_DEVICE.id)) devs = [...devs, HOTPLUG_DEVICE]; },
+    unplug() { devs = devs.filter((d) => d.id !== HOTPLUG_DEVICE.id); },
     onEvent(cb) { listeners.add(cb); return () => listeners.delete(cb); },
-    async setMode(real) { await new Promise((r) => setTimeout(r, 400)); mode = real ? "real" : "dry-run"; },
+    async setMode(real, password) {
+      if (method === "sudo" && password !== "secret") throw "wrong_password";
+      await new Promise((r) => setTimeout(r, 400)); mode = real ? "real" : "dry-run";
+    },
+    async elevation() { return { ready: elevated, platform: "linux", methods, method, real: mode === "real", is_root: false }; },
+    async elevate(m, password) {
+      await new Promise((r) => setTimeout(r, 350));
+      if (!methods.includes(m)) throw "tool_missing: not installed";
+      if (m === "polkit") { if (opts.polkit === "cancel") throw "cancelled"; if (opts.polkit === "no_agent") throw "no_agent"; }
+      if (m === "sudo" && password !== "secret") throw "wrong_password";
+      elevated = true; method = m;
+    },
+    async quit() {},
     async info() { return { out_root: "/home/user/VoidForge", platform: "linux" }; },
     async call(req: any) {
       const id = ++n;
       await new Promise((r) => setTimeout(r, 30));
       switch (req.op) {
-        case "hello": return ok(id, { protocol: 1, mode, test_mode: true, min_confirm_delay_secs: delay });
-        case "list_devices": return ok(id, { devices: MOCK_DEVICES });
+        case "hello": if (!elevated) throw "not_elevated"; return ok(id, { protocol: 1, mode, test_mode: true, min_confirm_delay_secs: delay });
+        case "list_devices": return ok(id, { devices: devs });
+        case "health": { const h = HEALTHS[req.device_id]; return h ? ok(id, { health: h }) : err(id, "not_found", `no such device: ${req.device_id}`); }
+        case "hw_report": {
+          const d = devs.find((x) => x.id === req.device_id); if (!d) return err(id, "not_found", `no such device: ${req.device_id}`);
+          const report = { report: "voidforge-hardware-report", device: { model: d.model, size_bytes: d.size_bytes, bus: d.bus }, profile: d.profile, health: HEALTHS[d.id] };
+          return ok(id, { report, markdown: `# Hardware report: ${d.model}\n`, saved: req.out_dir ? { json: `${req.out_dir}/hw-${d.id}.json`, markdown: `${req.out_dir}/hw-${d.id}.md` } : null });
+        }
         case "prepare": {
-          const d = MOCK_DEVICES.find((x) => x.id === req.action.device_id);
+          const d = devs.find((x) => x.id === req.action.device_id);
           if (!d) return err(id, "not_found", "no such device");
           if (d.protected && !(req.action.release && d.releasable)) return err(id, "forbidden", `device ${d.id} is protected (${d.protection_reasons.map((r) => JSON.stringify(r)).join(", ")}); refusing`);
           const cid = Array.from({ length: 32 }, () => "0123456789abcdef"[Math.floor(Math.random() * 16)]).join("");
@@ -104,7 +152,7 @@ export function createMock(opts: { speedMiBs?: number; delaySecs?: number; tickM
         case "jobs": return ok(id, { jobs: [] });
         case "inspect": {
           const devId = req.source?.device_id as string | undefined;
-          const d = MOCK_DEVICES.find((x) => x.id === devId) ?? MOCK_DEVICES[1];
+          const d = devs.find((x) => x.id === devId) ?? devs[1];
           const cells: number = req.cells ?? 1024;
           const clean = wiped.get(d.id) === "zero";
           const map = clean ? "0".repeat(cells) : wiped.has(d.id) ? "d".repeat(cells) : dirtyMap(cells, d.id.length * 31 + (d.id.codePointAt(5) ?? 1));

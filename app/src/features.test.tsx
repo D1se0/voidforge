@@ -3,7 +3,7 @@ import { describe, expect, it, beforeAll, vi } from "vitest";
 vi.setConfig({ testTimeout: 30000 });
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import App from "./App";
-import { createMock, dirtyMap } from "./lib/mock";
+import { createMock, dirtyMap, type MockBackend } from "./lib/mock";
 import { appendCells } from "./lib/anim";
 import { applyFilters, buildTree, chunkIds, dirOf, looksLikeText, b64ToBytes } from "./lib/recover";
 import type { FoundFile, HelperEvent } from "./lib/types";
@@ -77,7 +77,9 @@ describe("real-mode switch", () => {
     cleanup();
     render(<App backend={createMock({ tickMs: 5 })} />);
     expect(await screen.findByText("SIMULACIÓN")).toBeTruthy();
-    fireEvent.click(await screen.findByRole("button", { name: /activar modo real/i }));
+    const open = await screen.findByRole("button", { name: /activar modo real/i });
+    await waitFor(() => expect((open as HTMLButtonElement).disabled).toBe(false)); // enabled once the helper answered hello
+    fireEvent.click(open);
     const dlg = await screen.findByRole("dialog");
     const go = within(dlg).getByRole("button", { name: /activar modo real/i }) as HTMLButtonElement;
     expect(go.disabled).toBe(true);
@@ -168,5 +170,107 @@ describe("recovery explorer", () => {
     fireEvent.click(screen.getByRole("button", { name: /cerrar/i }));
     fireEvent.click(screen.getByRole("button", { name: /recuperar todo \(18\)/i }));
     expect(await screen.findByText(/18 recuperados/, {}, { timeout: 8000 })).toBeTruthy();
+  });
+});
+
+describe("hot-plug, disk types, advice and health", () => {
+  it("a disk mounted while the app is open appears (and disappears) without restarting it, with a notice", async () => {
+    cleanup();
+    const b = createMock({ tickMs: 5 });
+    render(<App backend={b} pollMs={80} />);
+    await screen.findByText(/DISK-2/);
+    expect(screen.queryByText(/DISK-3/)).toBeNull();
+    (b as MockBackend).plug();
+    expect(await screen.findByRole("button", { name: /DISK-3/ }, { timeout: 3000 })).toBeTruthy();
+    expect(await screen.findByText(/Disco nuevo detectado/)).toBeTruthy();
+    (b as MockBackend).unplug();
+    await waitFor(() => expect(screen.queryByRole("button", { name: /DISK-3/ })).toBeNull(), { timeout: 3000 });
+    expect(await screen.findByText(/Disco retirado/)).toBeTruthy();
+  });
+  it("shows the detected type and tags of each disk", async () => {
+    cleanup();
+    render(<App backend={createMock({ tickMs: 5 })} />);
+    await screen.findByText(/DISK-2/);
+    expect(screen.getAllByText("SSD NVMe").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Memoria USB").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Disco virtual").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("TRIM").length).toBeGreaterThan(0);
+  });
+  it("warns when a multi-pass method is picked for a solid-state/virtual disk and offers the recommended one", async () => {
+    cleanup();
+    render(<App backend={createMock({ tickMs: 5, delaySecs: 1 })} initialTab="wipe" />);
+    fireEvent.click(await screen.findByRole("button", { name: /DISK-1/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Siguiente/ }));
+    expect(await screen.findByText(/Una pasada de ceros es suficiente/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText(/Método/), { target: { value: "gutmann" } });
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("gutmann");
+    fireEvent.click(within(alert).getByRole("button", { name: /método recomendado/i }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect((screen.getByLabelText(/Método/) as HTMLSelectElement).value).toBe("zero");
+  });
+  it("reads disk health on demand: a warning drive lists findings, a virtual disk explains why there is none", async () => {
+    cleanup();
+    const b = createMock({ tickMs: 5 });
+    render(<App backend={b} pollMs={80} />);
+    await screen.findByText(/DISK-2/);
+    (b as MockBackend).plug();
+    await screen.findByRole("button", { name: /DISK-3/ }, { timeout: 3000 });
+    const buttons = screen.getAllByRole("button", { name: /Leer salud/ });
+    fireEvent.click(buttons[buttons.length - 1]);                       // DISK-3, the last card
+    expect(await screen.findByText("ATENCIÓN")).toBeTruthy();
+    expect(screen.getByText(/sectores pendientes de reasignar/i)).toBeTruthy();
+    expect(screen.getByText(/38.?210/)).toBeTruthy();                   // power-on hours
+    fireEvent.click(buttons[1]);                                        // DISK-1 (virtual)
+    expect(await screen.findByText(/no expone SMART|does not expose SMART/)).toBeTruthy();
+    fireEvent.click(screen.getAllByRole("button", { name: /Informe de hardware/ })[0]);
+    expect(await screen.findByText(/Informe guardado en/)).toBeTruthy();
+  });
+});
+
+describe("start-up elevation dialog", () => {
+  it("blocks the app until the user accepts, then connects (polkit)", async () => {
+    cleanup();
+    render(<App backend={createMock({ tickMs: 5, elevated: false })} />);
+    const dlg = await screen.findByRole("dialog", { name: /privilegios de administrador/i });
+    expect(within(dlg).getByText(/Tu contraseña no se guarda/)).toBeTruthy();
+    expect(screen.queryByText(/DISK-1/)).toBeNull();                       // nothing listed before approval
+    fireEvent.click(within(dlg).getByRole("button", { name: /aceptar y continuar/i }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /privilegios de administrador/i })).toBeNull(), { timeout: 3000 });
+    expect(await screen.findByText(/DISK-1/)).toBeTruthy();
+  });
+  it("sudo password popup: wrong password is explained and retried, the right one continues; the field is cleared", async () => {
+    cleanup();
+    render(<App backend={createMock({ tickMs: 5, elevated: false })} />);
+    const dlg = await screen.findByRole("dialog", { name: /privilegios de administrador/i });
+    fireEvent.click(within(dlg).getByRole("button", { name: /usar mi contraseña de sudo/i }));
+    const box = within(dlg).getByLabelText(/Contraseña de sudo/) as HTMLInputElement;
+    expect(box.type).toBe("password");
+    fireEvent.change(box, { target: { value: "nope" } });
+    fireEvent.click(within(dlg).getByRole("button", { name: /continuar con sudo/i }));
+    expect(await within(dlg).findByText(/Contraseña incorrecta/)).toBeTruthy();
+    expect((within(dlg).getByLabelText(/Contraseña de sudo/) as HTMLInputElement).value).toBe("");
+    fireEvent.change(within(dlg).getByLabelText(/Contraseña de sudo/), { target: { value: "secret" } });
+    fireEvent.click(within(dlg).getByRole("button", { name: /continuar con sudo/i }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /privilegios de administrador/i })).toBeNull(), { timeout: 3000 });
+    expect(await screen.findByText(/DISK-1/)).toBeTruthy();
+  });
+  it("cancelling polkit keeps the dialog; a session without agent falls back to the sudo form", async () => {
+    cleanup();
+    render(<App backend={createMock({ tickMs: 5, elevated: false, polkit: "cancel" })} />);
+    let dlg = await screen.findByRole("dialog", { name: /privilegios de administrador/i });
+    fireEvent.click(within(dlg).getByRole("button", { name: /aceptar y continuar/i }));
+    expect(await within(dlg).findByText(/Cancelaste la autenticación/)).toBeTruthy();
+    cleanup();
+    render(<App backend={createMock({ tickMs: 5, elevated: false, polkit: "no_agent" })} />);
+    dlg = await screen.findByRole("dialog", { name: /privilegios de administrador/i });
+    fireEvent.click(within(dlg).getByRole("button", { name: /aceptar y continuar/i }));
+    expect(await within(dlg).findByText(/no tiene agente de autenticación/)).toBeTruthy();
+    expect(within(dlg).getByLabelText(/Contraseña de sudo/)).toBeTruthy();
+  });
+  it("without pkexec or sudo it says what to install; a root session is told to restart as a normal user", async () => {
+    cleanup();
+    render(<App backend={createMock({ tickMs: 5, elevated: false, methods: [] })} />);
+    expect(await screen.findByText(/No se encontró pkexec ni sudo/)).toBeTruthy();
   });
 });

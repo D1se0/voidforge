@@ -16,6 +16,13 @@ try {
     for (const v of r.violations) { bad++; console.log(`[${tab}] ${v.id} (${v.impact}): ${v.help} — ${v.nodes.length} node(s)\n   ${v.nodes[0].html.slice(0, 140)}`); }
     console.log(`${tab}: ${r.violations.length} violations, ${r.passes.length} rules passed`);
   }
+  // elevation gate (start-up dialog) and the disk-health panel
+  await p.goto("http://localhost:4174/?fast=1&gate=1&tab=devices"); await p.waitForSelector("role=dialog"); await sleep(500);
+  await p.evaluate(axe); { const r = await p.evaluate(() => axe.run(document, { runOnly: ["wcag2a", "wcag2aa"] }));
+    for (const v of r.violations) { bad++; console.log(`[gate] ${v.id}: ${v.help}\n   ${v.nodes[0].html.slice(0, 140)}`); } console.log(`gate: ${r.violations.length} violations`); }
+  await p.goto("http://localhost:4174/?fast=1&tab=devices&plug=300"); await p.waitForSelector("text=DISK-3"); await p.getByRole("button", { name: /SMART|salud|health/i }).first().click().catch(() => {}); await sleep(900);
+  await p.evaluate(axe); { const r = await p.evaluate(() => axe.run(document, { runOnly: ["wcag2a", "wcag2aa"] }));
+    for (const v of r.violations) { bad++; console.log(`[health] ${v.id}: ${v.help}\n   ${v.nodes[0].html.slice(0, 140)}`); } console.log(`devices+health+hotplug: ${r.violations.length} violations`); }
   await b.close();
 } finally { srv.kill(); }
 process.exit(bad ? 1 : 0);

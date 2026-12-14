@@ -11,7 +11,9 @@ use voidforge_core::watch::Watcher;
 use voidforge_core::wipe::cert::Certificate;
 use voidforge_core::wipe::engine::*;
 use voidforge_core::wipe::files::{shred_path, wipe_free_space, ShredReport};
+#[cfg(not(windows))]
 use voidforge_core::wipe::hw;
+#[cfg(not(windows))]
 #[cfg(not(windows))]
 use voidforge_core::wipe::hw::HwMethod;
 use voidforge_core::wipe::{FileTarget, Method, NullTarget, Target};
@@ -615,25 +617,63 @@ fn main() {
                     .unwrap_or_else(|| fail("--device is required", json, 1)),
             )
             .unwrap_or_else(|e| fail(&e, json, 1));
-            let _ = &dev;
-            #[cfg(not(windows))]
-            let caps = hw::detect_linux(&SystemRunner, &dev, Path::new("/sys/block"));
-            #[cfg(windows)]
-            let caps = {
-                let no = hw::Capability { supported: false, reason: "hardware erase detection on Windows: use Clear-Disk / Optimize-Volume -ReTrim".into() };
-                hw::HwCapabilities {
-                    discard: no.clone(),
-                    ata_secure_erase: no.clone(),
-                    ata_enhanced_erase: no.clone(),
-                    nvme_format: no.clone(),
-                    nvme_sanitize_block: no.clone(),
-                    nvme_sanitize_crypto: no,
-                }
-            };
             println!(
                 "{}",
-                serde_json::to_string_pretty(&caps).expect("serialisable")
+                serde_json::to_string_pretty(&voidforge_core::wipe::hw::capabilities(&dev))
+                    .expect("serialisable")
             );
+        }
+        Some("health") => {
+            let dev = resolve(
+                &a.opt("--device")
+                    .unwrap_or_else(|| fail("--device is required", json, 1)),
+            )
+            .unwrap_or_else(|e| fail(&e, json, 1));
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&voidforge_core::health::collect(&dev))
+                    .expect("serialisable")
+            );
+        }
+        Some("hw-report") => {
+            use voidforge_core::{health, hwreport, profile, wipe::hw as hwm};
+            let dev = resolve(
+                &a.opt("--device")
+                    .unwrap_or_else(|| fail("--device is required", json, 1)),
+            )
+            .unwrap_or_else(|e| fail(&e, json, 1));
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|t| t.as_secs())
+                .unwrap_or(0);
+            let rep = hwreport::build(
+                &dev,
+                &profile::profile(&dev),
+                &hwm::capabilities(&dev),
+                &health::collect(&dev),
+                now,
+            );
+            let md = hwreport::markdown(&rep);
+            if let Some(dir) = a.opt("--out") {
+                let dir = std::path::PathBuf::from(dir);
+                std::fs::create_dir_all(&dir).unwrap_or_else(|e| fail(&e.to_string(), json, 1));
+                let stem = hwreport::stem(&dev);
+                std::fs::write(
+                    dir.join(format!("{stem}.json")),
+                    serde_json::to_vec_pretty(&rep).expect("serialisable"),
+                )
+                .and_then(|_| std::fs::write(dir.join(format!("{stem}.md")), &md))
+                .unwrap_or_else(|e| fail(&e.to_string(), json, 1));
+                eprintln!("saved {}/{stem}.{{json,md}}", dir.display());
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&rep).expect("serialisable")
+                );
+            } else {
+                println!("{md}");
+            }
         }
         #[cfg(windows)]
         Some("hw-erase") => fail("hw-erase is Linux-only for now", json, 1),

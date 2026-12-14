@@ -55,6 +55,12 @@ Solo lectura. Escaneo del sistema de ficheros + *carving* por firmas de **48 tip
 ### ◎ Verificación visual (v1.1)
 Tras un borrado con ceros, **comprueba el disco** en solo lectura: mapa animado de toda la superficie, veredicto **DISCO LIMPIO / QUEDAN DATOS**, entropía, SHA-256 de la superficie completa y volcados hexadecimales de muestras.
 
+### 🩺 Tipo de disco, salud y consejos (v1.2)
+Detecta solo el tipo (**HDD, SSD, NVMe, USB flash/HDD, tarjeta SD, virtual, imagen**), muestra **etiquetas** (TRIM, desgaste, extraíble…) y da **recomendaciones** al borrar, formatear o recuperar (p. ej. «en SSD/NVMe prefiere Secure Erase / Sanitize; el borrado por sobrescritura no alcanza las celdas reservadas»). **Salud SMART / registro NVMe** bajo demanda, e **informe de hardware por modelo** (JSON + Markdown, con solo los 4 últimos dígitos del nº de serie). Los discos nuevos **aparecen sin cerrar la herramienta** (hot-plug).
+
+### 🔐 Arranque con privilegios (Linux)
+Al abrir VoidForge sin privilegios aparece un diálogo: aceptas y se pide la autenticación del sistema (polkit) o, si lo prefieres, **tu contraseña de sudo directamente en el diálogo** (se envía solo a `sudo` por stdin y se descarta). La ventana sigue siendo tu usuario; solo se eleva el helper.
+
 </td>
 </tr>
 </table>
@@ -110,7 +116,8 @@ flowchart LR
 
 | Sistema | Archivo | Pasos |
 |---|---|---|
-| 🐧 **Debian / Ubuntu** | `voidforge_<versión>_amd64.deb` | `sudo apt install ./voidforge_1.0.0_amd64.deb` y abre **VoidForge** desde el menú. Pedirá tu contraseña (polkit) para arrancar el helper. |
+| 🐧 **Debian / Ubuntu** | `voidforge_<versión>_amd64.deb` | Con repositorio firmado (recomendado): ver abajo. O `sudo apt install ./voidforge_1.2.0_amd64.deb`. |
+| 🐧 **Fedora / RHEL** | `voidforge-<versión>-1.x86_64.rpm` | Repositorio firmado (abajo) o `sudo dnf install ./voidforge-1.2.0-1.x86_64.rpm`. |
 | 🪟 **Windows 11 x64** | `VoidForge_<versión>_x64-setup.exe` | Ejecuta el instalador (por máquina). Al abrir la app aceptará el aviso de UAC para el helper. Silencioso: `…-setup.exe /S`. |
 
 Descárgalos desde [**Releases**](https://github.com/D1se0/voidforge/releases/latest) y **comprueba siempre `SHA256SUMS`**:
@@ -119,8 +126,22 @@ Descárgalos desde [**Releases**](https://github.com/D1se0/voidforge/releases/la
 sha256sum -c SHA256SUMS --ignore-missing
 ```
 
+### Repositorios firmados (apt / dnf)
+```bash
+# Debian / Ubuntu
+sudo install -d /usr/share/keyrings
+curl -fsSL https://d1se0.github.io/voidforge/voidforge-archive-keyring.gpg | sudo tee /usr/share/keyrings/voidforge-archive-keyring.gpg >/dev/null
+echo "deb [signed-by=/usr/share/keyrings/voidforge-archive-keyring.gpg] https://d1se0.github.io/voidforge/apt stable main" | sudo tee /etc/apt/sources.list.d/voidforge.list
+sudo apt update && sudo apt install voidforge
+
+# Fedora / RHEL
+sudo curl -fsSL -o /etc/yum.repos.d/voidforge.repo https://d1se0.github.io/voidforge/voidforge.repo
+sudo dnf install voidforge
+```
+Huella GPG: `4ADC AA1F 7B33 070D 638C F0FC 64A5 554E F4D2 08B5` (comprueba también `packaging/signing/FINGERPRINTS.txt`).
+
 > [!WARNING]
-> Los instaladores **aún no están firmados**: verás avisos de SmartScreen / firma de paquete. Es lo esperado hasta que exista un certificado de firma de código.
+> Las firmas son **autofirmadas** (sin coste, verificables con la huella publicada). En Windows, SmartScreen **seguirá avisando** hasta que ganes reputación o uses un certificado de una CA; para confiar en el nuestro importa `voidforge-codesign.cer` (ver [docs/SIGNING.md](docs/SIGNING.md)).
 
 ## 🚀 Primeros pasos con la CLI
 
@@ -221,11 +242,11 @@ La verificación del borrado es **independiente**: `cmp` contra `/dev/zero` en L
 ## 🗺️ Hoja de ruta
 
 - [x] Núcleo, CLI, helper, GUI e instaladores 1.0 (Linux + Windows)
-- [ ] Validación en hardware real (ATA / NVMe / TRIM) con informe por modelo
-- [ ] Instaladores firmados (SmartScreen, `.deb`/`.rpm` con repositorio)
+- [ ] Validación destructiva en hardware real (ATA / NVMe / TRIM): v1.2 genera el informe por modelo (capacidades), pero **no** lo marca como validado
+- [x] Instaladores firmados (autofirmado) y repositorios `.deb`/`.rpm` (v1.2)
 - [ ] AppImage y MSI
 - [ ] Canal seguro en Windows con *named pipe* + ACL (equivalente a `SO_PEERCRED`)
-- [ ] Salud del disco (SMART / NVMe log)
+- [x] Salud del disco (SMART / NVMe log), tipo de disco y consejos (v1.2)
 - [ ] Medio de arranque *VoidForge Live*
 - [ ] macOS
 

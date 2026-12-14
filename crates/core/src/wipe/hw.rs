@@ -283,3 +283,26 @@ pub fn run(
     }
     Ok(log)
 }
+
+/// Hardware-erase capabilities of `dev` on the OS this binary runs on (read-only probes).
+pub fn capabilities(dev: &DeviceInfo) -> HwCapabilities {
+    #[cfg(not(windows))]
+    {
+        detect_linux(&crate::platform::SystemRunner, dev, Path::new("/sys/block"))
+    }
+    #[cfg(windows)]
+    {
+        let _ = dev;
+        let no = Capability::no(
+            "hardware erase detection on Windows: use Clear-Disk / Optimize-Volume -ReTrim",
+        );
+        HwCapabilities {
+            discard: no.clone(),
+            ata_secure_erase: no.clone(),
+            ata_enhanced_erase: no.clone(),
+            nvme_format: no.clone(),
+            nvme_sanitize_block: no.clone(),
+            nvme_sanitize_crypto: no,
+        }
+    }
+}

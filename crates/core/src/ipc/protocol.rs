@@ -97,6 +97,17 @@ pub enum Request {
     RecoverList {
         session: String,
     },
+    /// SMART / NVMe health of one drive (read-only; allowed on the system disk too).
+    Health {
+        device_id: String,
+    },
+    /// Per-model hardware report (profile, TRIM / ATA / NVMe capabilities, health). With `out_dir` it is also saved as
+    /// JSON + Markdown inside an output folder.
+    HwReport {
+        device_id: String,
+        #[serde(default)]
+        out_dir: Option<String>,
+    },
     /// Read-only surface inspection (zero / 0xFF / data map, entropy, SHA-256): proves what a wipe left behind.
     Inspect {
         source: Source,
@@ -366,6 +377,19 @@ impl Request {
                 }
             }
             Request::RecoverList { session } => validate_path(session, "session")?,
+            Request::Health { device_id } => {
+                if !valid_device_id(device_id) {
+                    return bad("device_id");
+                }
+            }
+            Request::HwReport { device_id, out_dir } => {
+                if !valid_device_id(device_id) {
+                    return bad("device_id");
+                }
+                if let Some(d) = out_dir {
+                    validate_path(d, "out_dir")?;
+                }
+            }
             Request::Inspect { source, cells, .. } => {
                 validate_source(source)?;
                 if !(16..=8192).contains(cells) {
@@ -417,6 +441,8 @@ impl Request {
             Request::Image { .. } => "image",
             Request::RecoverScan { .. } => "recover_scan",
             Request::RecoverList { .. } => "recover_list",
+            Request::Health { .. } => "health",
+            Request::HwReport { .. } => "hw_report",
             Request::Inspect { .. } => "inspect",
             Request::RecoverPreview { .. } => "recover_preview",
             Request::RecoverExtract { .. } => "recover_extract",

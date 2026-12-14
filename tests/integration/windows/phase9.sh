@@ -8,12 +8,12 @@ OPTS=(-o PreferredAuthentications=password -o PubkeyAuthentication=no -o StrictH
 R() { sshpass -e ssh "${OPTS[@]}" "$WIN_VM_USER@$WIN_VM_HOST" "$1" | tr -d '\r'; }
 SCP() { sshpass -e scp "${OPTS[@]}" "$@"; }
 PASS=0; FAILN=0; ok(){ PASS=$((PASS+1)); echo "  PASS: $*"; }; bad(){ FAILN=$((FAILN+1)); echo "  FAIL: $*"; }
-SETUP=dist/VoidForge_1.1.0_x64-setup.exe; INST='C:\vf-install'
+SETUP=dist/VoidForge_1.2.0_x64-setup.exe; INST='C:\vf-install'
 R 'rmdir /s /q C:\vf-install 2>nul & echo clean' >/dev/null
 SCP "$SETUP" "$WIN_VM_USER@$WIN_VM_HOST:C:/voidforge/setup.exe"
 R 'C:\voidforge\setup.exe /S /D=C:\vf-install' >/dev/null; sleep 5
 for f in voidforge-gui.exe voidforge-helper.exe voidforge.exe WebView2Loader.dll uninstall.exe README.md; do R "if exist $INST\\$f (echo YES) else (echo NO)" | grep -q YES && ok "installed $f" || bad "missing $f"; done
-REGOUT=$(R 'reg query HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\VoidForge /v DisplayVersion 2>&1'); echo "$REGOUT" | grep -q "1\.1\.0" && ok "registered for uninstall (1.1.0)" || bad "uninstall registry entry: $REGOUT"
+REGOUT=$(R 'reg query HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\VoidForge /v DisplayVersion 2>&1'); echo "$REGOUT" | grep -q "1\.1\.0" && ok "registered for uninstall (1.2.0)" || bad "uninstall registry entry: $REGOUT"
 # installed helper: token file consumed, announce file written
 SCP scripts/windows/helper-launch-test.ps1 "$WIN_VM_USER@$WIN_VM_HOST:C:/voidforge/"
 OUT=$(R 'powershell -NoProfile -ExecutionPolicy Bypass -File C:\voidforge\helper-launch-test.ps1')

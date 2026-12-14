@@ -473,6 +473,7 @@ impl Shared {
                         v["protected"] = json!(d.is_protected());
                         v["protection_reasons"] = json!(d.protection_reasons());
                         v["releasable"] = json!(d.releasable());
+                        v["profile"] = json!(voidforge_core::profile::profile(d));
                         v
                     })
                     .collect();
@@ -522,6 +523,60 @@ impl Shared {
                     types,
                 },
             ),
+            Request::Health { device_id } => {
+                // read-only: allowed for any disk, the system disk included
+                let d = self.device(&device_id)?;
+                let h = voidforge_core::health::collect(&d);
+                self.audit(
+                    Some(&d),
+                    "health",
+                    "-",
+                    "read-only",
+                    "ok",
+                    json!({ "overall": h.overall }),
+                );
+                Ok(json!({ "health": h }))
+            }
+            Request::HwReport { device_id, out_dir } => {
+                let d = self.device(&device_id)?;
+                let profile = voidforge_core::profile::profile(&d);
+                let caps = voidforge_core::wipe::hw::capabilities(&d);
+                let health = voidforge_core::health::collect(&d);
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|t| t.as_secs())
+                    .unwrap_or(0);
+                let report = voidforge_core::hwreport::build(&d, &profile, &caps, &health, now);
+                let markdown = voidforge_core::hwreport::markdown(&report);
+                let mut saved = json!(null);
+                if let Some(dir) = out_dir {
+                    let dir = self.out_path(&dir)?;
+                    let stem = voidforge_core::hwreport::stem(&d);
+                    let io = |e: std::io::Error| Fail {
+                        code: "io",
+                        msg: e.to_string(),
+                    };
+                    std::fs::create_dir_all(&dir).map_err(io)?;
+                    let (j, m) = (
+                        dir.join(format!("{stem}.json")),
+                        dir.join(format!("{stem}.md")),
+                    );
+                    std::fs::write(&j, serde_json::to_vec_pretty(&report).unwrap_or_default())
+                        .map_err(io)?;
+                    std::fs::write(&m, &markdown).map_err(io)?;
+                    paths::give_to_user(&dir, self.cfg.user_uid, self.cfg.user_gid);
+                    saved = json!({ "json": j, "markdown": m });
+                }
+                self.audit(
+                    Some(&d),
+                    "hw_report",
+                    "-",
+                    "read-only",
+                    "ok",
+                    json!({ "saved": saved }),
+                );
+                Ok(json!({ "report": report, "markdown": markdown, "saved": saved }))
+            }
             Request::RecoverList { session } => jobs::recover_list(self, &session),
             Request::Inspect {
                 source,

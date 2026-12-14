@@ -29,6 +29,21 @@ jobs:
           npx playwright install --with-deps chromium
           export BASE_PATH="/${GITHUB_REPOSITORY#*/}/"
           npm run check:links && npm run check:visual && npm run check:a11y
+      - name: Attach the signed apt / yum repositories (from the latest release)
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          set -e
+          mkdir -p /tmp/rel && cd /tmp/rel
+          gh release download --repo "$GITHUB_REPOSITORY" --pattern 'voidforge-repo-meta.tar.gz' --pattern '*.deb' --pattern '*.rpm' --pattern 'voidforge-codesign.cer' || true
+          if [ -f voidforge-repo-meta.tar.gz ]; then
+            D="$GITHUB_WORKSPACE/site/dist"
+            tar -xzf voidforge-repo-meta.tar.gz -C "$D"
+            cp ./*.deb "$D/apt/pool/main/v/voidforge/"
+            cp ./*.rpm "$D/rpm/x86_64/"
+            python3 "$GITHUB_WORKSPACE/scripts/release/verify-repo.py" "$D"
+          else
+            echo "latest release has no signed repository metadata: skipping"
+          fi
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with: { path: site/dist }

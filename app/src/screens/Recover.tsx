@@ -7,6 +7,7 @@ import { fmtBytes } from "../lib/format";
 import { appendCells } from "../lib/anim";
 import { b64ToBytes, buildTree, CAT_COLOR, CAT_ICON, applyFilters, category, chunkIds, hexRows, isCarved, looksLikeText, MIME, type TreeNode, type Filters } from "../lib/recover";
 import type { FoundFile } from "../lib/types";
+import { AdvicePanel, TagChips } from "../components/Advice";
 
 void appendCells;
 const field = "mt-1 w-full rounded-sm border border-carbon-500 bg-carbon-900 px-3 py-2 font-mono text-steel-200 focus:border-ember-500";
@@ -178,6 +179,9 @@ export function RecoverScreen() {
       <div><h2 id="r-title" className="font-mono text-xl uppercase tracking-widest text-ember-300">{t("recover_title")}</h2><p className="text-signal-400">{t("recover_ro")}</p></div>
       {err && <p role="alert" className="border-l-4 border-danger-500 bg-danger-500/10 p-3 text-danger-400">{t("error")}: {err}</p>}
 
+      {phase !== "scanning" && devices.find((d) => d.id === src)?.profile && (
+        <div><TagChips p={devices.find((d) => d.id === src)?.profile} /><div className="mt-2"><AdvicePanel advice={devices.find((d) => d.id === src)!.profile!.recover} /></div></div>
+      )}
       {phase !== "scanning" && (
         <div className="panel grid gap-4 lg:grid-cols-[2fr_auto_auto] lg:items-end">
           <label className="block"><span className="label">{t("step_device")}</span>

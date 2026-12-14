@@ -6,6 +6,8 @@ import { Activity, Devices, FormatScreen, WipeScreen } from "./screens/Screens";
 import { RecoverScreen } from "./screens/Recover";
 import { VerifyScreen } from "./screens/Verify";
 import { ModeControl } from "./components/ModeControl";
+import { Notices } from "./components/Notices";
+import { ElevationGate } from "./components/ElevationGate";
 import type { Backend } from "./lib/types";
 
 const tabs: { id: Tab; k: Key; icon: string }[] = [
@@ -36,6 +38,8 @@ function Shell({ initialTab }: { initialTab?: string }) {
       </nav>
       <main id="main" className="flex-1 p-8">
         <ModeControl />
+        <Notices />
+        <ElevationGate />
         {tab === "devices" && <Devices />}{tab === "wipe" && <WipeScreen />}{tab === "format" && <FormatScreen />}{tab === "verify" && <VerifyScreen key={`${nav.device}-${nav.auto}`} />}{tab === "recover" && <RecoverScreen key={nav.device} />}{tab === "activity" && <Activity />}
         <p className="mt-10 text-xs text-steel-400">{t("forbidden_ui")}</p>
       </main>
@@ -43,7 +47,7 @@ function Shell({ initialTab }: { initialTab?: string }) {
   );
 }
 
-export default function App({ backend, initialTab }: { backend?: Backend; initialTab?: string }) {
+export default function App({ backend, initialTab, pollMs }: { backend?: Backend; initialTab?: string; pollMs?: number }) {
   const b = useMemo(() => backend ?? createBackend(), [backend]);
-  return <I18nProvider><AppProvider backend={b}><Shell initialTab={initialTab} /></AppProvider></I18nProvider>;
+  return <I18nProvider><AppProvider backend={b} pollMs={pollMs}><Shell initialTab={initialTab} /></AppProvider></I18nProvider>;
 }

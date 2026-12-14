@@ -52,7 +52,13 @@ pub fn system_provider() -> Box<dyn DeviceProvider> {
     }
     #[cfg(not(windows))]
     {
-        Box::new(linux::LinuxProvider::new(SystemRunner))
+        {
+            static IDS: std::sync::OnceLock<linux::SharedIds> = std::sync::OnceLock::new();
+            Box::new(linux::LinuxProvider::with_ids(
+                SystemRunner,
+                IDS.get_or_init(Default::default).clone(),
+            ))
+        }
     }
 }
 

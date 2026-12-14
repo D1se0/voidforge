@@ -3,17 +3,24 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      tag: { description: "Existing tag to (re)build and upload, e.g. v1.2.0", required: true }
 permissions:
   contents: write
+  actions: write
+env:
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
 jobs:
   build:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+        with: { ref: "${{ env.TAG }}" }
       - name: System packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf mingw-w64 nsis
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf mingw-w64 nsis \
+            osslsigncode rpm createrepo-c dpkg-dev gnupg
       - uses: dtolnay/rust-toolchain@stable
         with: { targets: x86_64-pc-windows-gnu }
       - uses: Swatinem/rust-cache@v2
@@ -21,7 +28,22 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 20 }
       - name: Version from tag
-        run: echo "VER=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+        run: echo "VER=${TAG#v}" >> "$GITHUB_ENV"
+      - name: Signing identities (optional)
+        env:
+          SIGN_PFX_BASE64: ${{ secrets.SIGN_PFX_BASE64 }}
+          SIGN_PFX_PASSWORD: ${{ secrets.SIGN_PFX_PASSWORD }}
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+        run: |
+          if [ -n "$SIGN_PFX_BASE64" ] && [ -n "$GPG_PRIVATE_KEY" ]; then
+            echo "$SIGN_PFX_BASE64" | base64 -d > "$RUNNER_TEMP/codesign.pfx"
+            echo "SIGN_PFX=$RUNNER_TEMP/codesign.pfx" >> "$GITHUB_ENV"
+            echo "SIGN_PFX_PASSWORD=$SIGN_PFX_PASSWORD" >> "$GITHUB_ENV"
+            echo "$GPG_PRIVATE_KEY" | gpg --batch --import
+            echo "SIGNED=1" >> "$GITHUB_ENV"
+          else
+            echo "::warning::signing secrets not set: artifacts are published UNSIGNED (see docs/SIGNING.md)"
+          fi
       - name: Frontend
         working-directory: app
         run: npm ci && npm run build
@@ -34,14 +56,33 @@ jobs:
           cargo build --release --target x86_64-pc-windows-gnu -p voidforge-cli -p voidforge-helper
           (cd app/src-tauri && cargo build --release --features custom-protocol --target x86_64-pc-windows-gnu)
           cp "$(find app/src-tauri/target/x86_64-pc-windows-gnu/release -name WebView2Loader.dll | head -1)" app/src-tauri/target/x86_64-pc-windows-gnu/release/ || true
+      - name: Sign Windows binaries
+        if: env.SIGNED == '1'
+        run: |
+          scripts/release/sign-windows.sh app/src-tauri/target/x86_64-pc-windows-gnu/release/voidforge-gui.exe \
+            target/x86_64-pc-windows-gnu/release/voidforge-helper.exe target/x86_64-pc-windows-gnu/release/voidforge.exe
       - name: Packages
         run: |
           VER=$VER packaging/linux/build-deb.sh
+          VER=$VER packaging/linux/build-rpm.sh
           makensis -DVER=$VER packaging/windows/voidforge.nsi
-          (cd dist && sha256sum *.deb *.exe > SHA256SUMS && cat SHA256SUMS)
+      - name: Sign installer, packages and build the apt/yum repositories
+        if: env.SIGNED == '1'
+        run: |
+          scripts/release/sign-windows.sh "dist/VoidForge_${VER}_x64-setup.exe"
+          VER=$VER scripts/release/build-repos.sh
+          osslsigncode verify -CAfile packaging/signing/voidforge-codesign.pem "dist/VoidForge_${VER}_x64-setup.exe" | tail -3
+      - name: Checksums (unsigned build)
+        if: env.SIGNED != '1'
+        run: (cd dist && sha256sum *.deb *.rpm *.exe > SHA256SUMS && cat SHA256SUMS)
       - name: Publish release
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           NOTES=$(mktemp)
-          { echo "## VoidForge ${GITHUB_REF_NAME}"; echo; cat RELEASE_NOTES.md; echo; echo '### SHA-256'; echo '```'; cat dist/SHA256SUMS; echo '```'; } > "$NOTES"
-          gh release create "$GITHUB_REF_NAME" dist/*.deb dist/*.exe dist/SHA256SUMS --title "VoidForge ${GITHUB_REF_NAME}" --notes-file "$NOTES" || gh release upload "$GITHUB_REF_NAME" dist/*.deb dist/*.exe dist/SHA256SUMS --clobber
+          { echo "## VoidForge ${TAG}"; echo; cat RELEASE_NOTES.md; echo; echo '### SHA-256'; echo '```'; cat dist/SHA256SUMS; echo '```'; } > "$NOTES"
+          ASSETS=(dist/*.deb dist/*.rpm dist/*.exe dist/SHA256SUMS)
+          for f in dist/SHA256SUMS.asc dist/*.deb.asc dist/voidforge-repo-meta.tar.gz packaging/signing/voidforge.asc packaging/signing/voidforge-codesign.cer; do [ -f "$f" ] && ASSETS+=("$f"); done
+          gh release create "$TAG" "${ASSETS[@]}" --title "VoidForge ${TAG}" --notes-file "$NOTES" || gh release upload "$TAG" "${ASSETS[@]}" --clobber
+      - name: Refresh the website (apt/yum repositories live there)
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh workflow run pages.yml || echo "could not dispatch pages.yml"

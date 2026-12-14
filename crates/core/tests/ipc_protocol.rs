@@ -264,3 +264,21 @@ fn inspect_and_preview_requests_are_bounded() {
         r#"{"id":1,"op":"recover_preview","source":{"kind":"device","device_id":"LOOP-0"},"session":"../s.json","file_id":3}"#
     ));
 }
+
+#[test]
+fn health_and_hw_report_requests_are_strict() {
+    let ok = |s: &str| parse_line(s.as_bytes()).is_ok();
+    assert!(ok(r#"{"id":1,"op":"health","device_id":"DISK-1"}"#));
+    assert!(ok(r#"{"id":1,"op":"hw_report","device_id":"LOOP-0"}"#));
+    assert!(ok(
+        r#"{"id":1,"op":"hw_report","device_id":"DISK-1","out_dir":"/home/u/VoidForge/reports"}"#
+    ));
+    assert!(!ok(r#"{"id":1,"op":"health","device_id":"/dev/sda"}"#));
+    assert!(!ok(
+        r#"{"id":1,"op":"health","device_id":"DISK-1","override_system":true}"#
+    ));
+    assert!(!ok(
+        r#"{"id":1,"op":"hw_report","device_id":"DISK-1","out_dir":"../../etc"}"#
+    ));
+    assert!(!ok(r#"{"id":1,"op":"health"}"#));
+}

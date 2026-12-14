@@ -1,7 +1,7 @@
-; VoidForge Windows installer (per-machine, needs admin). Build: makensis -DVER=1.1.0 packaging/windows/voidforge.nsi
+; VoidForge Windows installer (per-machine, needs admin). Build: makensis -DVER=1.2.0 packaging/windows/voidforge.nsi
 Unicode true
 !ifndef VER
-  !define VER "1.1.0"
+  !define VER "1.2.0"
 !endif
 !ifndef SRC
   !define SRC "..\.."

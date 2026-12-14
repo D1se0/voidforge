@@ -6,6 +6,8 @@ import { useI18n } from "../lib/i18n";
 import { useApp } from "../lib/state";
 import { Badge } from "./ui";
 import { Dialog } from "./Dialog";
+import { TagChips } from "./Advice";
+import { DiskHealth } from "./DiskHealth";
 
 export function DeviceCard({ d, selected, onSelect, selectable = true, actions = false }: { d: Device; selected?: boolean; onSelect?: (d: Device) => void; selectable?: boolean; actions?: boolean }) {
   const { t } = useI18n();
@@ -35,6 +37,7 @@ export function DeviceCard({ d, selected, onSelect, selectable = true, actions =
           ))}
           {!d.partitions.length && <span className="w-full bg-carbon-700" />}
         </div>
+        <TagChips p={d.profile} />
         {d.protected && <p className="mt-2 font-mono text-[11px] text-danger-400">{d.protection_reasons.map(reasonText).join(" · ")}</p>}
         {!d.protected && mounts.length > 0 && <p className="mt-2 font-mono text-[11px] text-ember-300">{t("mounted")}: {mounts.join(", ")}</p>}
       </motion.button>
@@ -53,6 +56,7 @@ export function DeviceCard({ d, selected, onSelect, selectable = true, actions =
           {hardLocked && <span className="text-xs text-steel-400">{t("ro_ok")}</span>}
         </div>
       )}
+      {actions && <DiskHealth d={d} />}
       {ask && (
         <Dialog title={`${t("unlock_title")} ${d.id}`} onClose={() => setAsk(false)}>
           <p className="text-steel-300">{t("unlock_body")}</p>
