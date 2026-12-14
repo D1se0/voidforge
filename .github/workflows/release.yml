@@ -44,6 +44,17 @@ jobs:
           else
             echo "::warning::signing secrets not set: artifacts are published UNSIGNED (see docs/SIGNING.md)"
           fi
+      - name: Newer osslsigncode (container)
+        if: env.SIGNED == '1'
+        run: |
+          # the 22.04 runner ships an old osslsigncode; sign with the one from Ubuntu 24.04, run in a container
+          printf 'FROM ubuntu:24.04\nRUN apt-get update && apt-get install -y --no-install-recommends osslsigncode ca-certificates && rm -rf /var/lib/apt/lists/*\n' | docker build -t vf-sign -
+          sudo tee /usr/local/bin/osslsigncode >/dev/null <<'WRAP'
+          #!/bin/sh
+          exec docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:$PWD" -v "$RUNNER_TEMP:$RUNNER_TEMP" -w "$PWD" vf-sign osslsigncode "$@"
+          WRAP
+          sudo sed -i 's/^          //' /usr/local/bin/osslsigncode; sudo chmod +x /usr/local/bin/osslsigncode
+          osslsigncode --version
       - name: Frontend
         working-directory: app
         run: npm ci && npm run build
