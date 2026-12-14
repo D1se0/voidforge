@@ -45,7 +45,14 @@ jobs:
             fi
             echo "SIGN_PFX=$RUNNER_TEMP/codesign.pfx" >> "$GITHUB_ENV"
             echo "SIGN_PFX_PASSWORD=$SIGN_PFX_PASSWORD" >> "$GITHUB_ENV"
-            echo "$GPG_PRIVATE_KEY" | gpg --batch --import
+            echo "$GPG_PRIVATE_KEY" | gpg --batch --import 2>/dev/null || true
+            WANT=$(sed -n 2p packaging/signing/FINGERPRINTS.txt | tr -d ' ')
+            HAVE=$(gpg --list-secret-keys --with-colons 2>/dev/null | awk -F: '/^fpr/{print $10; exit}')
+            if [ "$HAVE" != "$WANT" ]; then
+              echo "::error::GPG_PRIVATE_KEY is not the project signing key. Imported fingerprint='${HAVE:-none}' (expected $WANT). Paste the whole content of .deploy/signing/gpg-private.asc (starts with -----BEGIN PGP PRIVATE KEY BLOCK-----); secret length=${#GPG_PRIVATE_KEY} (expected 3441 +-2)"
+              exit 1
+            fi
+            echo test | gpg --batch --yes --pinentry-mode loopback --passphrase '' --armor --detach-sign -o /dev/null 2>/dev/null || { echo "::error::GPG key cannot sign without a passphrase"; exit 1; }
             echo "SIGNED=1" >> "$GITHUB_ENV"
           else
             echo "::warning::signing secrets not set: artifacts are published UNSIGNED (see docs/SIGNING.md)"
