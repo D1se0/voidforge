@@ -128,20 +128,9 @@ impl AuditLog {
     }
 }
 
-#[cfg(unix)]
+/// Blocks until this process holds the exclusive lock (flock on Unix, LockFileEx on Windows); released when `f` is closed.
 fn lock_exclusive(f: &File) -> std::io::Result<()> {
-    use std::os::unix::io::AsRawFd;
-    // blocks until the other writer is done; released when `f` is closed
-    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } == 0 {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error())
-    }
-}
-
-#[cfg(not(unix))]
-fn lock_exclusive(_f: &File) -> std::io::Result<()> {
-    Ok(()) // best effort on Windows: the helper there is a single instance; the tail is still re-read below
+    f.lock()
 }
 
 /// Hash of the last record in the file (reads only the tail), or None for an empty file.
