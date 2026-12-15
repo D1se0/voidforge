@@ -1,17 +1,18 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { useApp } from "../lib/state";
+import { useApp, type Tab } from "../lib/state";
 import { useI18n } from "../lib/i18n";
 import type { Action, Device, Prepared } from "../lib/types";
 import { DeviceCard } from "../components/DeviceCard";
+import { MountedSummary } from "../components/MountedSummary";
 import { ConfirmGate } from "../components/ConfirmGate";
 import { DiskHeatMap } from "../components/DiskHeatMap";
 import { Meter, Stat, Stepper, Badge } from "../components/ui";
 import { fmtBytes, fmtEta } from "../lib/format";
 
 /** Shared flow for wipe and format: device → options → review (server-side prepare) → confirm → run. */
-export function Wizard({ title, options, buildAction, label }: { title: string; options: (d: Device) => ReactNode; buildAction: (d: Device) => Action; label: string }) {
-  const { devices, backend, refresh, jobs, trackJob, unlocked, go } = useApp();
+export function Wizard({ title, options, buildAction, label, blocked }: { title: string; options: (d: Device) => ReactNode; buildAction: (d: Device) => Action; label: string; blocked?: boolean }) {
+  const { devices, backend, refresh, jobs, trackJob, unlocked, go, nav } = useApp();
   const { t } = useI18n();
   const [step, setStep] = useState(0);
   const [dev, setDev] = useState<Device>();
@@ -22,6 +23,8 @@ export function Wizard({ title, options, buildAction, label }: { title: string; 
   const jv = jobs.find((j) => j.job === job);
 
   useEffect(() => { void refresh(); }, [refresh]);
+  // arriving from a disk's card ("Prepare"): that disk is already picked
+  useEffect(() => { if (nav.device && !dev) { const d = devices.find((x) => x.id === nav.device); if (d) setDev(d); } }, [devices, nav.device]); // eslint-disable-line react-hooks/exhaustive-deps
   const reset = () => { setStep(0); setDev(undefined); setPrep(undefined); setErr(undefined); setJob(undefined); void refresh(); };
 
   const doPrepare = async () => {
@@ -35,7 +38,7 @@ export function Wizard({ title, options, buildAction, label }: { title: string; 
   const doExecute = async (typed: string) => {
     const r = await backend.call({ op: "execute", confirm_id: prep!.confirm_id, acknowledged: true, typed });
     if (!r.ok) { setErr(r.error.message); setStep(2); setPrep(undefined); return; }
-    setJob(r.result.job_id); trackJob(r.result.job_id, `${label} ${dev!.id}`); setStep(4);
+    setJob(r.result.job_id); trackJob(r.result.job_id, `${label} ${dev!.id}`, label as Tab); setStep(4);
   };
 
   return (
@@ -56,7 +59,7 @@ export function Wizard({ title, options, buildAction, label }: { title: string; 
             <div className="panel space-y-4">
               <DeviceCard d={dev} selectable={false} />
               {options(dev)}
-              <div className="flex justify-between"><button className="btn-ghost" onClick={() => setStep(0)}>{t("back")}</button><button className="btn-primary" onClick={doPrepare}>{t("next")}</button></div>
+              <div className="flex justify-between"><button className="btn-ghost" onClick={() => setStep(0)}>{t("back")}</button><button className="btn-primary" disabled={blocked} onClick={doPrepare}>{t("next")}</button></div>
             </div>
           )}
           {step === 2 && prep && dev && (
@@ -80,6 +83,7 @@ export function Wizard({ title, options, buildAction, label }: { title: string; 
                 <Stat label={t("pass")} value={`${jv?.progress?.pass ?? 1}/${jv?.progress?.passes ?? 1}`} />
               </div>
               <DiskHeatMap percent={jv?.progress?.overall_percent ?? 0} pass={jv?.progress?.pass} passes={jv?.progress?.passes} />
+              {jv?.status === "completed" && label !== "wipe" && <MountedSummary result={jv.result} />}
               {jv?.status ? (
                 <div className="flex items-center gap-3">
                   <Badge tone={jv.status === "completed" ? "ok" : jv.status === "cancelled" ? "muted" : "danger"}>{jv.status === "completed" ? t("done_ok") : jv.status === "cancelled" ? t("done_cancel") : t("done_fail")}</Badge>

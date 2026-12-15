@@ -2,7 +2,7 @@
 # Builds dist/voidforge_<ver>_amd64.deb from the release binaries (run after building them; see PACKAGING.md).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-VER=${VER:-1.2.0}
+VER=${VER:-1.2.1}
 R=$PWD/dist/stage-deb; rm -rf "$R"; mkdir -p "$R"; trap 'rm -rf "$R"' EXIT
 packaging/linux/stage.sh "$R"
 SIZE=$(du -sk "$R" | cut -f1)

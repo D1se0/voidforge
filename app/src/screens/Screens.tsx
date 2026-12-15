@@ -50,9 +50,10 @@ export function FormatScreen() {
   const { t } = useI18n();
   const [template, setTemplate] = useState("usb-universal");
   const [full, setFull] = useState(false);
+  const [mount, setMount] = useState(false);
   return (
     <Wizard title={t("nav_format")} label="format"
-      buildAction={(d) => ({ kind: "format", device_id: d.id, template, full, release: true })}
+      buildAction={(d) => ({ kind: "format", device_id: d.id, template, full, release: true, mount })}
       options={(d) => (
         <div className="grid gap-4 md:grid-cols-2">
           <div className="md:col-span-2"><AdvicePanel advice={d.profile?.format ?? []} /></div>
@@ -61,6 +62,49 @@ export function FormatScreen() {
               {["usb-universal", "linux-disk", "windows-disk", "bootable-usb"].map((m) => <option key={m}>{m}</option>)}
             </select></label>
           <label className="flex items-center gap-2 self-end"><input type="checkbox" className="accent-orange-500" checked={full} onChange={(e) => setFull(e.target.checked)} />{t("full_format")}</label>
+          <label className="flex items-center gap-2 md:col-span-2"><input type="checkbox" className="accent-orange-500" checked={mount} onChange={(e) => setMount(e.target.checked)} />{t("prep_mount")}</label>
+        </div>
+      )} />
+  );
+}
+
+/** Max label length per filesystem (same limits as the helper) and the characters the helper accepts. */
+const FS_LABEL_MAX: Record<string, number> = { ext4: 16, xfs: 12, btrfs: 255, ntfs: 128, exfat: 11, fat32: 11 };
+export const validLabel = (l: string) => /^[A-Za-z0-9_.][A-Za-z0-9 _.-]*$/.test(l) && !l.endsWith(" ");
+export const labelProblem = (l: string, fs: string): "invalid" | "long" | null => (!l ? null : !validLabel(l) ? "invalid" : l.length > (FS_LABEL_MAX[fs] ?? 11) ? "long" : null);
+
+/** For a disk that has nothing on it (typically right after a secure wipe): partition table + filesystem + optionally mount. */
+export function PrepareScreen() {
+  const { t } = useI18n();
+  const { platform } = useApp();
+  const win = platform === "windows";
+  const fsList = win ? ["ntfs", "exfat", "fat32"] : ["ext4", "exfat", "ntfs", "fat32", "xfs", "btrfs"];
+  const [table, setTable] = useState("gpt");
+  const [fs, setFs] = useState(win ? "exfat" : "ext4");
+  const [label, setLabel] = useState("");
+  const [mount, setMount] = useState(false);
+  const problem = labelProblem(label, fs);
+  return (
+    <Wizard title={t("nav_prepare")} label="prepare" blocked={problem !== null}
+      buildAction={(d) => ({ kind: "format", device_id: d.id, table, parts: [`${fs}:rest${label ? `:${label}` : ""}`], full: false, release: true, mount })}
+      options={(d) => (
+        <div className="grid gap-4 md:grid-cols-2">
+          <p className="md:col-span-2 text-sm text-steel-300">{t("prep_intro")}</p>
+          <p className={`md:col-span-2 border-l-4 p-3 text-sm ${d.partitions.length ? "border-danger-500 bg-danger-500/10 text-danger-400" : "border-ok-500 bg-ok-500/10 text-ok-400"}`}>{d.partitions.length ? t("prep_has_data") : t("prep_blank")}</p>
+          <label className="block"><span className="label">{t("table")}</span>
+            <select className={field} value={table} onChange={(e) => setTable(e.target.value)}>
+              <option value="gpt">GPT</option><option value="mbr">MBR</option></select>
+            <span className="mt-1 block text-xs text-steel-400">{table === "gpt" ? t("prep_gpt_hint") : t("prep_mbr_hint")}</span></label>
+          <label className="block"><span className="label">{t("prep_fs")}</span>
+            <select className={field} value={fs} onChange={(e) => setFs(e.target.value)}>{fsList.map((f) => <option key={f} value={f}>{f}</option>)}</select>
+            <span className="mt-1 block text-xs text-steel-400">{t(`fs_${fs}` as any)}</span></label>
+          <label className="block md:col-span-2"><span className="label">{t("prep_label")}</span>
+            <input className={field} value={label} maxLength={64} spellCheck={false} autoComplete="off" onChange={(e) => setLabel(e.target.value)} aria-invalid={problem !== null} aria-describedby="prep-label-help" />
+            <span id="prep-label-help" role={problem ? "alert" : undefined} className={`mt-1 block text-xs ${problem ? "text-danger-400" : "text-steel-400"}`}>
+              {problem === "invalid" ? t("label_invalid") : problem === "long" ? `${t("label_long")} ${FS_LABEL_MAX[fs]}` : t("label_hint")}</span></label>
+          {table === "mbr" && d.size_bytes > 2 * 1024 ** 4 && <p role="alert" className="md:col-span-2 text-sm text-danger-400">{t("prep_mbr_big")}</p>}
+          <label className="flex items-center gap-2 md:col-span-2"><input type="checkbox" className="accent-orange-500" checked={mount} onChange={(e) => setMount(e.target.checked)} />{t("prep_mount")}</label>
+          <p className="md:col-span-2 text-xs text-steel-400">{win ? t("prep_mount_hint_win") : t("prep_mount_hint")}</p>
         </div>
       )} />
   );

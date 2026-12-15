@@ -363,6 +363,13 @@ fn cmd_format(a: &Args) {
         FormatPlan::new(table, parts)
     };
     plan.quick = !a.flag("--full");
+    // what happens to the new volumes: --mount (Linux: under /run/media/<user>; Windows: drive letter), --no-mount, or leave it to the OS
+    let after = match (a.flag("--mount"), a.flag("--no-mount")) {
+        (true, true) => e("--mount and --no-mount exclude each other"),
+        (true, false) => format::AfterFormat::Mount(format::MountAs::from_env()),
+        (false, true) => format::AfterFormat::KeepUnmounted,
+        (false, false) => format::AfterFormat::Leave,
+    };
     let os = if cfg!(windows) {
         TargetOs::Windows
     } else {
@@ -470,7 +477,16 @@ fn cmd_format(a: &Args) {
             Err(format!("zero fill ended as {:?}", r.status))
         }
     };
-    match format::apply(&SystemRunner, &auth, &dev, &plan, os, true, &mut pre_zero) {
+    match format::apply_then(
+        &SystemRunner,
+        &auth,
+        &dev,
+        &plan,
+        os,
+        true,
+        &mut pre_zero,
+        &after,
+    ) {
         Ok(rep) => {
             audit(
                 &mut log,
@@ -503,6 +519,9 @@ fn cmd_format(a: &Args) {
                             format!("MISMATCH: {:?}", rep.mismatches)
                         }
                     );
+                    for m in &rep.mounted {
+                        println!("mounted: {} -> {}", m.device, m.mountpoint);
+                    }
                 }
             }
             std::process::exit(if rep.verified || rep.dry_run { 0 } else { 3 });

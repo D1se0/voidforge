@@ -1,5 +1,6 @@
 //! Executes a plan through a [`CommandRunner`] after the safety layer has authorised it.
 use super::linux::{self, Cmd};
+use super::mount::{self, AfterFormat, MountedVolume};
 use super::plan::*;
 use super::windows;
 use crate::device::DeviceInfo;
@@ -16,6 +17,8 @@ pub struct FormatReport {
     /// Empty = every partition matched the plan after formatting.
     pub mismatches: Vec<String>,
     pub verified: bool,
+    /// Volumes mounted (Linux) or given a drive letter (Windows) when the user asked for it.
+    pub mounted: Vec<MountedVolume>,
 }
 
 fn tool_err(c: &str, e: impl ToString) -> FormatError {
@@ -38,7 +41,7 @@ fn wait_nodes(paths: &[String], timeout: Duration) -> Result<(), FormatError> {
     Ok(())
 }
 
-/// `pre_zero` runs only for a full format in Real mode (the caller zero-fills the whole device with the wipe engine).
+/// Same as [`apply_then`] with [`AfterFormat::Leave`]: the behaviour of the command line tool.
 #[allow(clippy::too_many_arguments)]
 pub fn apply(
     runner: &dyn CommandRunner,
@@ -48,6 +51,31 @@ pub fn apply(
     os: TargetOs,
     wait_for_nodes: bool,
     pre_zero: &mut dyn FnMut() -> Result<(), String>,
+) -> Result<FormatReport, FormatError> {
+    apply_then(
+        runner,
+        auth,
+        dev,
+        plan,
+        os,
+        wait_for_nodes,
+        pre_zero,
+        &AfterFormat::Leave,
+    )
+}
+
+/// `pre_zero` runs only for a full format in Real mode (the caller zero-fills the whole device with the wipe engine).
+/// `after` says what to do with the new volumes once they exist (mount them / keep them unmounted).
+#[allow(clippy::too_many_arguments)]
+pub fn apply_then(
+    runner: &dyn CommandRunner,
+    auth: &Authorization,
+    dev: &DeviceInfo,
+    plan: &FormatPlan,
+    os: TargetOs,
+    wait_for_nodes: bool,
+    pre_zero: &mut dyn FnMut() -> Result<(), String>,
+    after: &AfterFormat,
 ) -> Result<FormatReport, FormatError> {
     if auth.operation != Operation::Format || auth.device_path != dev.path {
         return Err(FormatError::NotAuthorized(
@@ -62,12 +90,16 @@ pub fn apply(
         partitions: parts.clone(),
         mismatches: vec![],
         verified: false,
+        mounted: vec![],
     };
 
     match os {
         TargetOs::Linux => {
             let cmds = linux::commands(&dev.path, plan, &parts);
             report.commands = cmds.iter().map(Cmd::display).collect();
+            report
+                .commands
+                .extend(mount::planned_commands(&dev.path, &parts, after));
             if !real {
                 return Ok(report);
             }
@@ -97,6 +129,10 @@ pub fn apply(
                     .mismatches
                     .extend(linux::check_blkid(p, &linux::parse_blkid_export(&out)));
             }
+            // only a formatted-and-verified disk is mounted
+            if report.mismatches.is_empty() {
+                report.mounted = mount::apply_linux(runner, &dev.path, &parts, after)?;
+            }
         }
         TargetOs::Windows => {
             let n: u32 = dev
@@ -105,7 +141,7 @@ pub fn apply(
                 .strip_prefix(r"\\.\PHYSICALDRIVE")
                 .and_then(|x| x.parse().ok())
                 .ok_or_else(|| FormatError::Invalid("not a PhysicalDrive path".into()))?;
-            let script = windows::script(n, plan, &parts);
+            let script = windows::script_with(n, plan, &parts, after.assigns_letters());
             report.commands = vec![format!("powershell -File <script>\n{script}")];
             if !real {
                 return Ok(report);
@@ -132,6 +168,9 @@ pub fn apply(
             let _ = std::fs::remove_file(&path);
             let out = out.map_err(|e| tool_err("powershell format", e))?;
             report.mismatches = check_windows(&parts, &out);
+            if after.assigns_letters() {
+                report.mounted = windows_letters(&parts, &out);
+            }
         }
     }
     report.verified = report.mismatches.is_empty();
@@ -204,4 +243,40 @@ pub fn check_windows(parts: &[Resolved], json: &str) -> Vec<String> {
         let _ = a.size;
     }
     m
+}
+
+/// Drive letters the Windows script reported for the new partitions.
+pub fn windows_letters(parts: &[Resolved], json: &str) -> Vec<MountedVolume> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct W {
+        #[serde(default)]
+        drive_letter: String,
+        #[serde(default, rename = "Type")]
+        kind: String,
+    }
+    let start = json.rfind('[').unwrap_or(0);
+    let Ok(w) = serde_json::from_str::<Vec<W>>(json[start..].trim()) else {
+        return vec![];
+    };
+    let w: Vec<&W> = w
+        .iter()
+        .filter(|x| x.kind != "Reserved" && x.kind != "System")
+        .collect();
+    parts
+        .iter()
+        .zip(w)
+        .filter(|(_, a)| {
+            a.drive_letter
+                .trim()
+                .chars()
+                .any(|c| c.is_ascii_alphabetic())
+        })
+        .map(|(p, a)| MountedVolume {
+            partition: p.index,
+            device: format!("partition {}", p.index),
+            mountpoint: format!("{}:\\", a.drive_letter.trim()),
+            fs: format!("{:?}", p.spec.fs).to_lowercase(),
+        })
+        .collect()
 }

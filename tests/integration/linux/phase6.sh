@@ -10,7 +10,7 @@ UIDN=$(stat -c %u "$HOME"); GIDN=$(stat -c %g "$HOME")
 OUT="$TMP/out"; mkdir -p "$OUT"; sudo chown "$UIDN:$GIDN" "$OUT"
 TOKEN=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'); echo "$TOKEN" > "$TMP/token"; chmod 600 "$TMP/token"; sudo chown "$UIDN" "$TMP/token"
 SOCK="$TMP/h.sock"; AUDIT="$TMP/audit.jsonl"; LOOP=""; HPID=""
-cleanup() { [ -n "$HPID" ] && sudo kill "$HPID" 2>/dev/null; [ -n "$LOOP" ] && sudo losetup -d "$LOOP" 2>/dev/null; sudo rm -rf "$TMP"; }
+cleanup() { [ -n "$HPID" ] && sudo pkill -f -- "voidforge-helper serve .*--socket $SOCK" 2>/dev/null; sudo kill "$HPID" 2>/dev/null; [ -n "$LOOP" ] && sudo losetup -d "$LOOP" 2>/dev/null; sudo rm -rf "$TMP"; }
 trap cleanup EXIT
 PASS=0; FAILN=0
 ok(){ PASS=$((PASS+1)); [ -n "${VERBOSE:-}" ] && echo "  PASS: $*"; return 0; }
@@ -25,7 +25,7 @@ for l in sys.stdin:
     $1"; }
 
 start_helper(){ # env assignments in "$@" ; token on stdin
-  [ -n "$HPID" ] && { sudo kill "$HPID" 2>/dev/null; wait "$HPID" 2>/dev/null; HPID=""; }
+  [ -n "$HPID" ] && { sudo pkill -f -- "voidforge-helper serve .*--socket $SOCK" 2>/dev/null; sudo kill "$HPID" 2>/dev/null; wait "$HPID" 2>/dev/null; HPID=""; }
   rm -f "$SOCK"; : > "$TMP/h.out"
   ( echo "$TOKEN" | sudo env "$@" "$H" serve --uid "$UIDN" --gid "$GIDN" --socket "$SOCK" --audit-log "$AUDIT" \
       --output-root "$OUT" --checkpoint-dir "$TMP/ckpt" --delay 1 > "$TMP/h.out" 2> "$TMP/h.err" ) &

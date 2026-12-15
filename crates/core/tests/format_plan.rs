@@ -505,3 +505,309 @@ mod props {
         }
     }
 }
+
+// ---- mounting after the format ----
+use voidforge_core::format::{apply_then, AfterFormat, MountAs};
+
+/// Fake that answers `findmnt` from a script and records everything else.
+struct MFake {
+    log: RefCell<Vec<String>>,
+    /// (program, first arg, error?) – fails the call when program+first arg match
+    fail: Vec<(&'static str, &'static str)>,
+    /// output of `findmnt -S <part>` (an auto-mounter got there first)
+    auto: Option<&'static str>,
+}
+impl MFake {
+    /// What blkid would report for `path`, derived from the mkfs command that formatted it.
+    fn blkid_for(&self, path: &str) -> String {
+        let log = self.log.borrow();
+        let Some(l) = log
+            .iter()
+            .rev()
+            .find(|l| (l.starts_with("mkfs.") || l.starts_with("mkswap")) && l.ends_with(path))
+        else {
+            return String::new();
+        };
+        let words: Vec<&str> = l.split_whitespace().collect();
+        let after = |flag: &str| {
+            words
+                .iter()
+                .position(|w| *w == flag)
+                .and_then(|i| words.get(i + 1))
+                .copied()
+        };
+        let (ty, ver) = match words[0] {
+            "mkfs.vfat" if after("-F") == Some("32") => ("vfat", "FAT32"),
+            "mkfs.vfat" => ("vfat", "FAT16"),
+            "mkswap" => ("swap", ""),
+            w => (w.trim_start_matches("mkfs."), ""),
+        };
+        let mut o = format!("TYPE={ty}\n");
+        if !ver.is_empty() {
+            o += &format!("VERSION={ver}\n");
+        }
+        if let Some(lab) = after("-L").or(after("-n")) {
+            o += &format!("LABEL={lab}\n");
+        }
+        o
+    }
+}
+impl CommandRunner for MFake {
+    fn run(&self, prog: &str, args: &[&str], _stdin: Option<&str>) -> Result<String, DeviceError> {
+        self.log
+            .borrow_mut()
+            .push(format!("{prog} {}", args.join(" ")));
+        if self
+            .fail
+            .iter()
+            .any(|(p, a)| *p == prog && args.contains(a))
+        {
+            return Err(DeviceError::Enumeration("boom".into()));
+        }
+        Ok(match prog {
+            "blkid" => self.blkid_for(args.last().copied().unwrap_or("")),
+            "findmnt" if args.contains(&"-S") => self.auto.unwrap_or("").to_string(),
+            _ => String::new(),
+        })
+    }
+}
+fn who() -> MountAs {
+    MountAs {
+        uid: 1000,
+        gid: 1000,
+        user: "diseo".into(),
+    }
+}
+fn run_after(
+    f: &MFake,
+    plan: &FormatPlan,
+    after: &AfterFormat,
+) -> voidforge_core::format::FormatReport {
+    let (d, a) = fmt_auth(true);
+    apply_then(
+        f,
+        &a,
+        &d,
+        plan,
+        TargetOs::Linux,
+        false,
+        &mut || Ok(()),
+        after,
+    )
+    .unwrap()
+}
+
+#[test]
+fn mount_ext4_for_the_user_and_hand_over_the_root_dir() {
+    let f = MFake {
+        log: RefCell::new(vec![]),
+        fail: vec![],
+        auto: None,
+    };
+    let r = run_after(
+        &f,
+        &gpt(vec![p(Fs::Ext4, None, Some("data"))]),
+        &AfterFormat::Mount(who()),
+    );
+    let log = f.log.borrow();
+    let mount = log
+        .iter()
+        .position(|l| l.starts_with("mount "))
+        .expect("mounted");
+    assert!(
+        log[mount].contains("-t ext4")
+            && log[mount].contains("nosuid,nodev")
+            && log[mount].ends_with("/dev/sdb1 /run/media/diseo/data"),
+        "{}",
+        log[mount]
+    );
+    assert!(log.iter().any(|l| l == "mkdir -p /run/media/diseo/data"));
+    assert!(
+        log.iter()
+            .any(|l| l == "chmod 755 /run/media /run/media/diseo"),
+        "the parent folders must be reachable by the user (the helper runs with umask 077)"
+    );
+    assert!(
+        log.iter()
+            .any(|l| l == "chown 1000:1000 /run/media/diseo/data"),
+        "ext4 keeps Unix ownership"
+    );
+    assert_eq!(r.mounted.len(), 1);
+    assert_eq!(r.mounted[0].mountpoint, "/run/media/diseo/data");
+}
+
+#[test]
+fn mount_vfat_uses_options_not_chown_and_skips_swap() {
+    let f = MFake {
+        log: RefCell::new(vec![]),
+        fail: vec![],
+        auto: None,
+    };
+    let plan = gpt(vec![
+        p(Fs::Fat32, Some(100), Some("USB")),
+        p(Fs::Swap, None, None),
+    ]);
+    let r = run_after(&f, &plan, &AfterFormat::Mount(who()));
+    let log = f.log.borrow();
+    assert!(log
+        .iter()
+        .any(|l| l.contains("-t vfat") && l.contains("uid=1000,gid=1000,umask=022")));
+    assert!(!log.iter().any(|l| l.starts_with("chown")));
+    assert_eq!(
+        log.iter().filter(|l| l.starts_with("mount ")).count(),
+        1,
+        "swap is never mounted"
+    );
+    assert_eq!(r.mounted.len(), 1);
+}
+
+#[test]
+fn ntfs_falls_back_to_ntfs3g_and_cleans_up_when_nothing_works() {
+    let f = MFake {
+        log: RefCell::new(vec![]),
+        fail: vec![("mount", "ntfs3")],
+        auto: None,
+    };
+    let r = run_after(
+        &f,
+        &gpt(vec![p(Fs::Ntfs, None, Some("disk"))]),
+        &AfterFormat::Mount(who()),
+    );
+    assert!(f.log.borrow().iter().any(|l| l.contains("-t ntfs-3g")));
+    assert_eq!(r.mounted.len(), 1);
+
+    let f = MFake {
+        log: RefCell::new(vec![]),
+        fail: vec![("mount", "-t")],
+        auto: None,
+    };
+    let (d, a) = fmt_auth(true);
+    let e = apply_then(
+        &f,
+        &a,
+        &d,
+        &gpt(vec![p(Fs::Ext4, None, Some("data"))]),
+        TargetOs::Linux,
+        false,
+        &mut || Ok(()),
+        &AfterFormat::Mount(who()),
+    )
+    .unwrap_err();
+    assert!(e.to_string().contains("mount"), "{e}");
+    assert!(
+        f.log
+            .borrow()
+            .iter()
+            .any(|l| l == "rmdir /run/media/diseo/data"),
+        "empty mount point removed"
+    );
+}
+
+#[test]
+fn a_hostile_user_name_cannot_steer_the_mount_path() {
+    let f = MFake {
+        log: RefCell::new(vec![]),
+        fail: vec![],
+        auto: None,
+    };
+    let evil = MountAs {
+        uid: 1234,
+        gid: 1234,
+        user: "../../etc".into(),
+    };
+    let r = run_after(
+        &f,
+        &gpt(vec![p(Fs::Ext4, None, Some("data"))]),
+        &AfterFormat::Mount(evil),
+    );
+    assert_eq!(r.mounted[0].mountpoint, "/run/media/1234/data");
+}
+
+#[test]
+fn an_auto_mounted_volume_is_reused_and_keep_unmounted_puts_it_back() {
+    let f = MFake {
+        log: RefCell::new(vec![]),
+        fail: vec![],
+        auto: Some("/run/media/diseo/data\n"),
+    };
+    let plan = gpt(vec![p(Fs::Ext4, None, Some("data"))]);
+    let r = run_after(&f, &plan, &AfterFormat::Mount(who()));
+    assert_eq!(r.mounted[0].mountpoint, "/run/media/diseo/data");
+    assert!(
+        !f.log.borrow().iter().any(|l| l.starts_with("mount ")),
+        "no second mount"
+    );
+
+    let f = MFake {
+        log: RefCell::new(vec![]),
+        fail: vec![],
+        auto: Some("/run/media/diseo/data\n"),
+    };
+    let r = run_after(&f, &plan, &AfterFormat::KeepUnmounted);
+    assert!(f
+        .log
+        .borrow()
+        .iter()
+        .any(|l| l == "umount /run/media/diseo/data"));
+    assert!(r.mounted.is_empty());
+}
+
+#[test]
+fn leave_keeps_the_old_behaviour_and_dry_run_lists_the_plan() {
+    let f = MFake {
+        log: RefCell::new(vec![]),
+        fail: vec![],
+        auto: None,
+    };
+    run_after(
+        &f,
+        &gpt(vec![p(Fs::Ext4, None, Some("data"))]),
+        &AfterFormat::Leave,
+    );
+    assert!(!f
+        .log
+        .borrow()
+        .iter()
+        .any(|l| l.starts_with("mount ") || l.starts_with("umount") || l.starts_with("findmnt")));
+    let (d, a) = fmt_auth(false);
+    let r = apply_then(
+        &MFake {
+            log: RefCell::new(vec![]),
+            fail: vec![],
+            auto: None,
+        },
+        &a,
+        &d,
+        &gpt(vec![p(Fs::Ext4, None, Some("data"))]),
+        TargetOs::Linux,
+        false,
+        &mut || panic!(),
+        &AfterFormat::Mount(who()),
+    )
+    .unwrap();
+    assert!(
+        r.dry_run
+            && r.commands.iter().any(|c| c.starts_with("mount -t ext4"))
+            && r.mounted.is_empty()
+    );
+}
+
+#[test]
+fn windows_script_assigns_letters_only_when_asked() {
+    let plan = gpt(vec![p(Fs::Ntfs, None, Some("data"))]);
+    let parts = plan.resolve(GIB, TargetOs::Windows).unwrap();
+    let with = voidforge_core::format::windows::script_with(1, &plan, &parts, true);
+    let without = voidforge_core::format::windows::script_with(1, &plan, &parts, false);
+    assert!(with.contains("-AssignDriveLetter") && !without.contains("-AssignDriveLetter"));
+    assert_eq!(
+        voidforge_core::format::windows::script(1, &plan, &parts),
+        with
+    );
+    let json = r#"[{"Index":1,"Offset":1048576,"Size":1,"Type":"Basic","FileSystem":"NTFS","Label":"data","DriveLetter":"E"}]"#;
+    let m = voidforge_core::format::windows_letters(&parts, json);
+    assert_eq!(m.len(), 1);
+    assert_eq!(m[0].mountpoint, "E:\\");
+    assert!(
+        voidforge_core::format::windows_letters(&parts, &json.replace("\"E\"", "\"\"")).is_empty()
+    );
+}

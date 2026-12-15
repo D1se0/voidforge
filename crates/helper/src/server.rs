@@ -441,25 +441,51 @@ impl Shared {
                 }))
             }
             Request::Ping => Ok(json!({ "pong": true })),
-            Request::Shutdown => {
+            Request::Shutdown { force } => {
                 if !self.cfg.allow_shutdown {
                     return fail("forbidden", "shutdown is not enabled on this helper");
                 }
-                if self
-                    .jobs
-                    .lock()
-                    .unwrap()
-                    .values()
-                    .any(|j| j.status == "running")
-                {
-                    return fail("busy", "jobs are still running");
+                let running = |s: &Self| {
+                    s.jobs
+                        .lock()
+                        .unwrap()
+                        .values()
+                        .filter(|j| j.status == "running")
+                        .map(|j| j.id)
+                        .collect::<Vec<_>>()
+                };
+                let mut cancelled = running(self);
+                if !cancelled.is_empty() {
+                    if !force {
+                        return fail("busy", "jobs are still running");
+                    }
+                    // the user quit the application: stop what is running, give it time to wind down cleanly
+                    for j in self.jobs.lock().unwrap().values() {
+                        if j.status == "running" {
+                            j.ctrl.cancel();
+                            j.cancel.store(true, Ordering::SeqCst);
+                        }
+                    }
+                    let t = std::time::Instant::now();
+                    while !running(self).is_empty() && t.elapsed() < Duration::from_secs(15) {
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
                 }
-                self.audit(None, "ipc", "shutdown", "-", "ok", json!({}));
+                let still = running(self);
+                cancelled.retain(|id| !still.contains(id));
+                self.audit(
+                    None,
+                    "ipc",
+                    "shutdown",
+                    "-",
+                    "ok",
+                    json!({ "forced": force, "cancelled_jobs": cancelled, "still_running": still }),
+                );
                 std::thread::spawn(|| {
                     std::thread::sleep(Duration::from_millis(300));
                     std::process::exit(0);
                 });
-                Ok(json!({ "stopping": true }))
+                Ok(json!({ "stopping": true, "cancelled_jobs": cancelled }))
             }
             Request::ListDevices => {
                 let devs = (self.svc.provider)().list().map_err(|e| Fail {
@@ -686,7 +712,7 @@ impl Shared {
                     ],
                 )
             }
-            Action::Format { release, .. } => {
+            Action::Format { release, mount, .. } => {
                 let plan = self.build_plan(action)?;
                 let r = plan
                     .resolve(dev.size_bytes, self.svc.os)
@@ -714,6 +740,14 @@ impl Shared {
                             .unwrap_or_default()
                     ));
                 }
+                s.push(
+                    if *mount {
+                        "when done: mount the new volume(s) for you"
+                    } else {
+                        "when done: leave the new volume(s) unmounted"
+                    }
+                    .to_string(),
+                );
                 (Operation::Format, *release, s)
             }
         };

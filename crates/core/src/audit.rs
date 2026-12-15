@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -91,15 +91,20 @@ impl AuditLog {
             prev_hash: self.last_hash.clone(),
             hash: String::new(),
         };
-        rec.hash = compute_hash(&rec);
         let mut oo = OpenOptions::new();
-        oo.create(true).append(true);
+        oo.create(true).read(true).append(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
             oo.mode(0o600); // the log is evidence: only its owner (the helper / root) reads it
         }
         let mut f = oo.open(&self.path)?;
+        // Several processes (two helpers, helper + CLI) may share this file: serialise the writers and
+        // chain onto the hash that is really last in the file, not on what this process remembers.
+        lock_exclusive(&f)?;
+        let on_disk = last_hash_in(&mut f)?;
+        rec.prev_hash = on_disk.unwrap_or_else(|| GENESIS.to_string());
+        rec.hash = compute_hash(&rec);
         writeln!(f, "{}", serde_json::to_string(&rec)?)?;
         f.sync_all()?;
         self.last_hash = rec.hash.clone();
@@ -120,5 +125,46 @@ impl AuditLog {
             n += 1;
         }
         Ok(n)
+    }
+}
+
+#[cfg(unix)]
+fn lock_exclusive(f: &File) -> std::io::Result<()> {
+    use std::os::unix::io::AsRawFd;
+    // blocks until the other writer is done; released when `f` is closed
+    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(unix))]
+fn lock_exclusive(_f: &File) -> std::io::Result<()> {
+    Ok(()) // best effort on Windows: the helper there is a single instance; the tail is still re-read below
+}
+
+/// Hash of the last record in the file (reads only the tail), or None for an empty file.
+fn last_hash_in(f: &mut File) -> Result<Option<String>, AuditError> {
+    let len = f.seek(SeekFrom::End(0))?;
+    let mut window: u64 = 64 * 1024;
+    loop {
+        let start = len.saturating_sub(window);
+        f.seek(SeekFrom::Start(start))?;
+        let mut buf = Vec::new();
+        f.take(len - start).read_to_end(&mut buf)?;
+        let text = String::from_utf8_lossy(&buf);
+        let mut lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+        if start > 0 && !lines.is_empty() {
+            lines.remove(0); // may be cut in the middle
+        }
+        if let Some(last) = lines.last() {
+            let rec: AuditRecord = serde_json::from_str(last)?;
+            return Ok(Some(rec.hash));
+        }
+        if start == 0 {
+            return Ok(None);
+        }
+        window *= 4;
     }
 }

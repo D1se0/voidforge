@@ -10,7 +10,7 @@ UIDN=$(stat -c %u "$HOME"); GIDN=$(stat -c %g "$HOME")
 OUT="$TMP/out"; mkdir -p "$OUT"; sudo chown "$UIDN:$GIDN" "$OUT"
 TOKEN=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'); echo "$TOKEN" > "$TMP/token"; chmod 600 "$TMP/token"; sudo chown "$UIDN" "$TMP/token"
 SOCK="$TMP/h.sock"; AUDIT="$TMP/audit.jsonl"; LOOP=""; LOOP2=""; HPID=""
-cleanup() { [ -n "$HPID" ] && sudo kill "$HPID" 2>/dev/null; for l in $LOOP $LOOP2; do sudo losetup -d "$l" 2>/dev/null; done; sudo rm -rf "$TMP"; }
+cleanup() { [ -n "$HPID" ] && sudo pkill -f -- "voidforge-helper serve .*--socket $SOCK" 2>/dev/null; sudo kill "$HPID" 2>/dev/null; for l in $LOOP $LOOP2; do sudo losetup -d "$l" 2>/dev/null; done; sudo rm -rf "$TMP"; }
 trap cleanup EXIT
 PASS=0; FAILN=0
 ok(){ PASS=$((PASS+1)); echo "  PASS: $*"; }

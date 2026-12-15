@@ -306,7 +306,17 @@ fn format_job(
             Err(format!("zero fill ended as {:?}", r.status))
         }
     };
-    match format::apply(
+    let after = if matches!(action, Action::Format { mount: true, .. }) {
+        let uid = sh.cfg.user_uid.unwrap_or(0);
+        format::AfterFormat::Mount(format::MountAs {
+            uid,
+            gid: sh.cfg.user_gid.unwrap_or(uid),
+            user: crate::paths::user_name(uid),
+        })
+    } else {
+        format::AfterFormat::KeepUnmounted
+    };
+    match format::apply_then(
         &*sh.svc.runner,
         &auth,
         &dev,
@@ -314,6 +324,7 @@ fn format_job(
         sh.svc.os,
         true,
         &mut pre_zero,
+        &after,
     ) {
         Ok(rep) => {
             let ok = rep.verified || rep.dry_run;

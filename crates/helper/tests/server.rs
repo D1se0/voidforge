@@ -648,7 +648,12 @@ fn shutdown_is_refused_unless_the_real_binary_enabled_it() {
     h.hello();
     let r = h.call(json!({"op":"shutdown"}));
     assert_eq!(H::code(&r), "forbidden");
-    // and it takes no parameters
+    // `force` only matters once shutdown is enabled (the real binary); it is still refused here
     let r = h.call(json!({"op":"shutdown","force":true}));
+    assert_eq!(H::code(&r), "forbidden");
+    // but nothing else is accepted
+    let r = h.call(json!({"op":"shutdown","force":true,"rm":"-rf"}));
+    assert_eq!(H::code(&r), "bad_request");
+    let r = h.call(json!({"op":"shutdown","force":"yes"}));
     assert_eq!(H::code(&r), "bad_request");
 }

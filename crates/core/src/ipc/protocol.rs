@@ -48,6 +48,10 @@ pub enum Action {
         full: bool,
         #[serde(default)]
         release: bool,
+        /// Mount the new volumes when done (Linux: under /run/media/<user>; Windows: assign drive letters).
+        /// `false` keeps them unmounted.
+        #[serde(default)]
+        mount: bool,
     },
 }
 
@@ -62,8 +66,12 @@ pub enum Request {
     },
     Ping,
     ListDevices,
-    /// Asks the helper process to exit (used by the GUI to restart it in another mode). Refused while jobs run.
-    Shutdown,
+    /// Asks the helper process to exit (used by the GUI to restart it in another mode, and when the user quits).
+    /// Refused while jobs run, unless `force`: then the running jobs are cancelled first and the helper exits once they stop.
+    Shutdown {
+        #[serde(default)]
+        force: bool,
+    },
     /// Step 1 of any destructive operation. Nothing is touched; returns the summary the user must confirm.
     Prepare {
         action: Action,
@@ -276,7 +284,7 @@ impl Request {
                     ));
                 }
             }
-            Request::Ping | Request::ListDevices | Request::Jobs | Request::Shutdown => {}
+            Request::Ping | Request::ListDevices | Request::Jobs | Request::Shutdown { .. } => {}
             Request::Prepare { action } => match action {
                 Action::Wipe {
                     device_id,
@@ -432,7 +440,7 @@ impl Request {
         match self {
             Request::Hello { .. } => "hello",
             Request::Ping => "ping",
-            Request::Shutdown => "shutdown",
+            Request::Shutdown { .. } => "shutdown",
             Request::ListDevices => "list_devices",
             Request::Prepare { .. } => "prepare",
             Request::Execute { .. } => "execute",
@@ -470,12 +478,7 @@ pub fn parse_line(line: &[u8]) -> Result<Envelope, ProtoError> {
     let extra_keys = v.as_object().is_some_and(|o| o.keys().any(|k| k != "op"));
     let req: Request =
         serde_json::from_value(v).map_err(|e| ProtoError::Malformed(e.to_string()))?;
-    if extra_keys
-        && matches!(
-            req,
-            Request::Ping | Request::ListDevices | Request::Jobs | Request::Shutdown
-        )
-    {
+    if extra_keys && matches!(req, Request::Ping | Request::ListDevices | Request::Jobs) {
         return Err(ProtoError::Malformed("unknown field".into()));
     }
     req.validate()?;

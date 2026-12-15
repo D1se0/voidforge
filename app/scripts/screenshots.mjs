@@ -34,6 +34,24 @@ try {
   const h = await b.newPage({ viewport: { width: 1360, height: 900 } });
   await h.goto(base + "?fast=1&tab=devices&plug=1500"); await h.waitForSelector("text=DISK-2"); await h.selectOption("nav select", "es"); await h.waitForSelector("text=DISK-3", { timeout: 15000 }); await sleep(500); await h.screenshot({ path: `${out}23-hotplug-new-disk.png` });
   await h.getByRole("button", { name: /Leer salud/i }).first().click().catch(() => {}); await sleep(900); await h.screenshot({ path: `${out}24-disk-health.png` });
+  // ---- v1.2.1: QUIT, locked navigation while a process runs, prepare a wiped disk (table + filesystem + mount)
+  const r = await b.newPage({ viewport: { width: 1360, height: 900 } });
+  const nx = async () => { await r.getByRole("button", { name: /Siguiente/ }).click(); await sleep(450); };
+  await r.goto(base + "?fast=1&speed=40000&real=1&tab=wipe"); await r.waitForSelector("text=DISK-2"); await r.selectOption("nav select", "es"); await sleep(500);
+  await r.getByRole("button", { name: /DISK-1/ }).click(); await nx(); await nx(); await nx();
+  await r.getByRole("checkbox").check(); await r.getByRole("textbox").fill("DISK-1"); await r.getByRole("button", { name: /Iniciar/ }).click();
+  await r.waitForSelector("text=Completado", { timeout: 60000 });
+  await r.getByRole("button", { name: /Preparar disco/ }).first().click(); await r.getByRole("button", { name: /DISK-1/ }).click(); await nx(); await sleep(300);
+  await r.getByLabel(/Nombre del volumen/).fill("MiUSB"); await r.getByLabel(/Sistema de archivos/).selectOption("exfat"); await r.getByRole("checkbox", { name: /Montar el disco/ }).check(); await sleep(300); await r.screenshot({ path: `${out}25-prepare-blank-disk.png` });
+  await nx(); await nx(); await r.getByRole("checkbox").check(); await r.getByRole("textbox").fill("DISK-1"); await r.getByRole("button", { name: /Iniciar/ }).click();
+  await r.waitForSelector("text=Montado en", { timeout: 60000 }); await sleep(400); await r.screenshot({ path: `${out}26-prepare-mounted.png` });
+  const k = await b.newPage({ viewport: { width: 1360, height: 900 } });
+  await k.goto(base + "?fast=1&speed=5&tab=wipe"); await k.waitForSelector("text=DISK-2"); await k.selectOption("nav select", "es"); await sleep(300);
+  await k.getByRole("button", { name: /DISK-1/ }).click();
+  for (let i = 0; i < 3; i++) { await k.getByRole("button", { name: /Siguiente/ }).click(); await sleep(450); }
+  await k.getByRole("checkbox").check(); await k.getByRole("textbox").fill("DISK-1"); await k.getByRole("button", { name: /Iniciar/ }).click();
+  await k.waitForSelector("[role=progressbar]", { timeout: 20000 }); await sleep(1500); await k.screenshot({ path: `${out}27-nav-locked-while-running.png` });
+  await k.getByRole("button", { name: "QUIT" }).click(); await k.waitForSelector("role=dialog"); await sleep(400); await k.screenshot({ path: `${out}28-quit-dialog-running.png` });
   // ---- phase 10: real mode, unlock, verification, recovery explorer (fresh page: fast wipe speed)
   const q = await b.newPage({ viewport: { width: 1360, height: 900 } });
   const shot2 = (n) => q.screenshot({ path: `${out}${n}.png` });

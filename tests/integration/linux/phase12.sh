@@ -6,7 +6,7 @@ set -uo pipefail
 cd "$(dirname "$0")/../.."/.. 2>/dev/null || cd "$(dirname "$0")/../../.."
 . scripts/release/env-local.sh 2>/dev/null || true
 unset GNUPGHOME   # verification must work with the PUBLIC key only
-VER=${VER:-1.2.0}; D=$PWD/dist; R=$D/repo
+VER=${VER:-1.2.1}; D=$PWD/dist; R=$D/repo
 TMP=$(mktemp -d -p "${WORKDIR:-$HOME/.voidforge-work}"); sudo chmod 777 "$TMP"; trap 'kill $SRV 2>/dev/null; sudo rm -rf "$TMP"' EXIT
 PASS=0; FAILN=0
 ok(){ PASS=$((PASS+1)); echo "  PASS: $*"; }; bad(){ FAILN=$((FAILN+1)); echo "  FAIL: $*"; }

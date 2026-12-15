@@ -34,7 +34,7 @@ const HEALTHS: Record<string, Health> = {
   "DISK-3": { available: true, source: "smartctl", overall: "warning", findings: ["pending_sectors", "reallocated_sectors"], temperature_c: 41, power_on_hours: 38210, power_cycles: 2210, reallocated_sectors: 120, pending_sectors: 8, wear_percent: undefined,
     attributes: [{ id: 5, name: "Reallocated_Sector_Ct", value: 88, worst: 88, threshold: 36, raw: "120", failing: false }, { id: 9, name: "Power_On_Hours", value: 56, worst: 56, threshold: 0, raw: "38210", failing: false }, { id: 197, name: "Current_Pending_Sector", value: 100, worst: 100, threshold: 0, raw: "8", failing: false }, { id: 194, name: "Temperature_Celsius", value: 59, worst: 40, threshold: 0, raw: "41", failing: false }] },
 };
-export type MockBackend = Backend & { plug(): void; unplug(): void };
+export type MockBackend = Backend & { plug(): void; unplug(): void; quitCalls: number };
 
 const T = (s: string) => btoa(s);
 const MOCK_FILES: FoundFile[] = [
@@ -67,7 +67,8 @@ export function dirtyMap(cells: number, seed = 7): string {
 
 /** In-browser stand-in for the helper (dev server, screenshots, Storybook, tests). Same message shapes as the real protocol. */
 /** `elevated: false` simulates a fresh start: the helper is not running until `elevate()` succeeds (sudo password: "secret"). */
-export function createMock(opts: { speedMiBs?: number; delaySecs?: number; tickMs?: number; elevated?: boolean; methods?: string[]; polkit?: "ok" | "cancel" | "no_agent" } = {}): MockBackend {
+export function createMock(opts: { speedMiBs?: number; delaySecs?: number; tickMs?: number; elevated?: boolean; methods?: string[]; polkit?: "ok" | "cancel" | "no_agent"; platform?: string; real?: boolean } = {}): MockBackend {
+  let quitCalls = 0;
   let elevated = opts.elevated ?? true;
   let method: string | null = elevated ? "polkit" : null;
   const methods = opts.methods ?? ["polkit", "sudo"];
@@ -75,8 +76,8 @@ export function createMock(opts: { speedMiBs?: number; delaySecs?: number; tickM
   const listeners = new Set<(e: HelperEvent) => void>();
   const emit = (e: HelperEvent) => listeners.forEach((l) => l(e));
   let nextJob = 1;
-  let mode: "dry-run" | "real" = "dry-run";
-  const pending = new Map<string, { device: Device; at: number; method: string }>();
+  let mode: "dry-run" | "real" = opts.real ? "real" : "dry-run";
+  const pending = new Map<string, { device: Device; at: number; method: string; action: any }>();
   const jobs = new Map<number, { cancelled: boolean }>();
   const wiped = new Map<string, string>(); // device id → method that last cleaned it (zero ⇒ verifies as all zero)
   const ok = (id: number, result: unknown): Reply => ({ id, ok: true, result });
@@ -103,8 +104,9 @@ export function createMock(opts: { speedMiBs?: number; delaySecs?: number; tickM
       if (m === "sudo" && password !== "secret") throw "wrong_password";
       elevated = true; method = m;
     },
-    async quit() {},
-    async info() { return { out_root: "/home/user/VoidForge", platform: "linux" }; },
+    async quit() { quitCalls++; },
+    get quitCalls() { return quitCalls; },
+    async info() { return { out_root: opts.platform === "windows" ? "C:\\Users\\user\\VoidForge" : "/home/user/VoidForge", platform: opts.platform ?? "linux" }; },
     async call(req: any) {
       const id = ++n;
       await new Promise((r) => setTimeout(r, 30));
@@ -122,9 +124,9 @@ export function createMock(opts: { speedMiBs?: number; delaySecs?: number; tickM
           if (!d) return err(id, "not_found", "no such device");
           if (d.protected && !(req.action.release && d.releasable)) return err(id, "forbidden", `device ${d.id} is protected (${d.protection_reasons.map((r) => JSON.stringify(r)).join(", ")}); refusing`);
           const cid = Array.from({ length: 32 }, () => "0123456789abcdef"[Math.floor(Math.random() * 16)]).join("");
-          pending.set(cid, { device: d, at: Date.now(), method: req.action.method ?? "format" });
+          pending.set(cid, { device: d, at: Date.now(), method: req.action.method ?? "format", action: req.action });
           return ok(id, { confirm_id: cid, mode, device: { id: d.id, path: d.path, model: d.model, size_bytes: d.size_bytes },
-            summary: [`ERASE ALL DATA on ${d.id} (${d.model})`, mode === "real" ? "REAL: the disk will be modified" : "DRY-RUN: nothing will be written"], type_to_confirm: d.id, min_delay_secs: delay, expires_in_secs: 120 });
+            summary: [`ERASE ALL DATA on ${d.id} (${d.model})`, mode === "real" ? "REAL: the disk will be modified" : "DRY-RUN: nothing will be written", ...(req.action.kind === "format" ? [req.action.mount ? "when done: mount the new volume(s) for you" : "when done: leave the new volume(s) unmounted"] : [])], type_to_confirm: d.id, min_delay_secs: delay, expires_in_secs: 120 });
         }
         case "execute": {
           const p = pending.get(req.confirm_id);
@@ -142,8 +144,18 @@ export function createMock(opts: { speedMiBs?: number; delaySecs?: number; tickM
             emit({ event: "progress", job, data: { pass: 1, passes: 1, phase: "writing", bytes_done: done, bytes_total: total, overall_percent: pct, mb_per_s: rate / 1e6, eta_secs: (total - done) / rate, failed_blocks: 0 } });
             if (st.cancelled || done >= total) {
               clearInterval(timer);
-              if (!st.cancelled && mode === "real") wiped.set(p.device.id, p.method);
-              emit({ event: "job_done", job, status: st.cancelled ? "cancelled" : "completed", result: {} });
+              let result: unknown = {};
+              if (!st.cancelled && mode === "real") {
+                wiped.set(p.device.id, p.method);
+                const a = p.action;
+                if (a.kind === "format") {
+                  const part = String(a.parts?.[0] ?? "ext4:rest"); const [fs, , label] = part.split(":");
+                  const mp = a.mount ? `/run/media/user/${label || "partition1"}` : null;
+                  devs = devs.map((x) => (x.id === p.device.id ? { ...x, partitions: [{ index: 1, size_bytes: x.size_bytes - (2 << 20), fs, label: label || null, mountpoints: mp ? [mp] : [] }] } : x));
+                  result = { report: { dry_run: false, commands: [], mismatches: [], verified: true, mounted: mp ? [{ partition: 1, device: `${p.device.path}1`, mountpoint: mp, fs }] : [] } };
+                } else devs = devs.map((x) => (x.id === p.device.id ? { ...x, partitions: [] } : x)); // a wiped disk has nothing left to mount
+              }
+              emit({ event: "job_done", job, status: st.cancelled ? "cancelled" : "completed", result });
             }
           }, tick);
           return ok(id, { job_id: job, mode });

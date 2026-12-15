@@ -53,6 +53,7 @@ export function DeviceCard({ d, selected, onSelect, selectable = true, actions =
         <div className="mt-1 flex flex-wrap items-center gap-2 px-1">
           <button className="btn-ghost !py-1" onClick={() => go("verify", d.id)}>◎ {t("go_verify")}</button>
           <button className="btn-ghost !py-1" onClick={() => go("recover", d.id)}>⟲ {t("go_recover")}</button>
+          {!hardLocked && <button className="btn-ghost !py-1" onClick={() => go("prepare", d.id)}>⌗ {t("nav_prepare")}</button>}
           {hardLocked && <span className="text-xs text-steel-400">{t("ro_ok")}</span>}
         </div>
       )}

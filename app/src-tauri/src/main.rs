@@ -7,9 +7,10 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::sync::mpsc::{channel, Sender};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
-use tauri::{AppHandle, Emitter, State};
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter, Manager, State};
 use voidforge_core::ipc::protocol::parse_line;
 
 type Waiters = Arc<Mutex<HashMap<u64, Sender<Value>>>>;
@@ -18,6 +19,8 @@ struct Link {
     writer: Mutex<Box<dyn Write + Send>>,
     waiters: Waiters,
     next: Mutex<u64>,
+    /// Cleared when the helper closes the connection (it exited).
+    alive: Arc<AtomicBool>,
 }
 #[derive(Default)]
 struct Relay(Mutex<Option<Arc<Link>>>);
@@ -145,6 +148,11 @@ fn connect(app: &AppHandle) -> Result<Arc<Link>, String> {
         return Err("not_elevated".into());
     }
     let launched = LAUNCHED.lock().unwrap().clone();
+    connect_to(app, launched.as_ref())
+}
+
+fn connect_to(app: &AppHandle, launched: Option<&(String, String)>) -> Result<Arc<Link>, String> {
+    let launched = launched.cloned();
     let (sock_env, addr_env) = match launched {
         Some((e, _)) if e.starts_with("unix:") => (Some(e[5..].to_string()), None),
         Some((e, _)) => (None, Some(e[4..].to_string())),
@@ -173,6 +181,8 @@ fn connect(app: &AppHandle) -> Result<Arc<Link>, String> {
     let waiters: Waiters = Arc::new(Mutex::new(HashMap::new()));
     let w2 = waiters.clone();
     let app = app.clone();
+    let alive = Arc::new(AtomicBool::new(true));
+    let alive2 = alive.clone();
     std::thread::spawn(move || {
         for line in BufReader::new(reader).lines().map_while(Result::ok) {
             let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
@@ -184,11 +194,16 @@ fn connect(app: &AppHandle) -> Result<Arc<Link>, String> {
                 }
             }
         }
+        alive2.store(false, Ordering::SeqCst);
     });
-    Ok(Arc::new(Link { writer: Mutex::new(writer), waiters, next: Mutex::new(1) }))
+    Ok(Arc::new(Link { writer: Mutex::new(writer), waiters, next: Mutex::new(1), alive }))
 }
 
-fn send(link: &Link, mut req: Value) -> Result<Value, String> {
+fn send(link: &Link, req: Value) -> Result<Value, String> {
+    send_within(link, req, Duration::from_secs(120))
+}
+
+fn send_within(link: &Link, mut req: Value, wait: Duration) -> Result<Value, String> {
     let id = {
         let mut n = link.next.lock().unwrap();
         *n += 1;
@@ -203,7 +218,7 @@ fn send(link: &Link, mut req: Value) -> Result<Value, String> {
         let mut w = link.writer.lock().unwrap();
         writeln!(w, "{line}").and_then(|_| w.flush()).map_err(|e| format!("helper connection lost: {e}"))?;
     }
-    rx.recv_timeout(Duration::from_secs(120)).map_err(|_| "helper did not answer".to_string())
+    rx.recv_timeout(wait).map_err(|_| "helper did not answer".to_string())
 }
 
 #[tauri::command]
@@ -228,9 +243,53 @@ fn app_info() -> Value {
     json!({ "out_root": format!("{home}{sep}VoidForge"), "platform": std::env::consts::OS })
 }
 
-#[tauri::command]
-fn quit(app: AppHandle) {
+/// Stops the privileged helper this app started (never one managed externally): running jobs are cancelled, the helper
+/// is told to exit, and we wait until it has closed the connection. Idempotent; safe to call when nothing is running.
+fn stop_helper(app: &AppHandle) {
+    if externally_managed() {
+        return;
+    }
+    let relay = app.state::<Relay>();
+    let mut link = relay.0.lock().unwrap().take();
+    let launched = LAUNCHED.lock().unwrap().take();
+    if link.is_none() && launched.is_some() {
+        // elevated but never connected (e.g. the user quit right after approving): connect once, just to stop it
+        if let (Ok(l), Ok(tok)) = (connect_to(app, launched.as_ref()), launched.as_ref().map(|(_, t)| t.clone()).ok_or(())) {
+            let hello = send_within(&l, json!({ "op": "hello", "token": tok, "client": "voidforge-gui", "version": voidforge_core::ipc::protocol::PROTOCOL_VERSION }), Duration::from_secs(10));
+            if hello.map(|r| r["ok"] == json!(true)).unwrap_or(false) {
+                link = Some(l);
+            }
+        }
+    }
+    if let Some(l) = link {
+        // `force`: the user is quitting, so whatever is still running is cancelled first (the helper audits it)
+        let _ = send_within(&l, json!({ "op": "shutdown", "force": true }), Duration::from_secs(40));
+        let t = Instant::now();
+        while l.alive.load(Ordering::SeqCst) && t.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    if let Some((e, _)) = launched {
+        if let Some(sock) = e.strip_prefix("unix:") {
+            let _ = std::fs::remove_file(sock);
+        }
+    }
+}
+
+static QUITTING: AtomicBool = AtomicBool::new(false);
+
+fn quit_app(app: &AppHandle) {
+    if QUITTING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    stop_helper(app);
     app.exit(0);
+}
+
+/// The QUIT button: closes the helper and then the whole application.
+#[tauri::command(async)]
+fn quit(app: AppHandle) {
+    quit_app(&app);
 }
 
 /// What the start-up dialog needs: is a helper already running, and which elevation methods this machine offers.
@@ -299,5 +358,17 @@ fn set_helper_mode(relay: State<Relay>, real: bool, password: Option<String>) ->
 
 fn main() {
     REAL.store(std::env::var("VOIDFORGE_ALLOW_DESTRUCTIVE").as_deref() == Ok("1"), std::sync::atomic::Ordering::SeqCst);
-    tauri::Builder::default().manage(Relay::default()).invoke_handler(tauri::generate_handler![helper_call, set_helper_mode, app_info, elevation_status, elevate, quit]).run(tauri::generate_context!()).expect("error while running VoidForge");
+    tauri::Builder::default()
+        .manage(Relay::default())
+        // the window's own close button ends the app the same way QUIT does: the privileged helper never outlives it
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let app = window.app_handle().clone();
+                std::thread::spawn(move || quit_app(&app));
+            }
+        })
+        .invoke_handler(tauri::generate_handler![helper_call, set_helper_mode, app_info, elevation_status, elevate, quit])
+        .run(tauri::generate_context!())
+        .expect("error while running VoidForge");
 }

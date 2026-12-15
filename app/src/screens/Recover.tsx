@@ -135,7 +135,7 @@ export function RecoverScreen() {
     const sess = `${outRoot}/sessions/${src}-${Date.now()}.json`; setSession(sess);
     const r = await backend.call({ op: "recover_scan", source: { kind: "device", device_id: src }, session: sess, quick, deep, only_deleted: onlyDel });
     if (!r.ok) { setErr(r.error.message); setPhase("idle"); return; }
-    const j = r.result.job_id as number; trackJob(j, `scan ${src}`);
+    const j = r.result.job_id as number; trackJob(j, `scan ${src}`, "recover");
     unsub.current?.();
     unsub.current = onJob(j, async (e) => {
       if (e.event === "progress") { setScanPct(e.data?.overall_percent ?? (e.data?.total ? (e.data.done * 100) / e.data.total : 0)); setScanLabel(String(e.data?.phase ?? "")); }
@@ -156,7 +156,7 @@ export function RecoverScreen() {
     for (const chunk of chunkIds(list)) {
       const r = await backend.call({ op: "recover_extract", source: { kind: "device", device_id: src }, session, dest, ids: chunk, keep_paths: keepPaths, verify_source: verifySrc });
       if (!r.ok) { setErr(r.error.message); setEx(null); return; }
-      const j = r.result.job_id as number; trackJob(j, "extract");
+      const j = r.result.job_id as number; trackJob(j, "extract", "recover");
       const res: any = await new Promise((resolve) => {
         const off = onJob(j, (e) => {
           if (e.event === "progress" && e.data?.phase === "extract") setEx({ pct: ((doneAll + e.data.files_done) * 100) / total, cur: e.data.current, done: doneAll + e.data.files_done, total, running: true });

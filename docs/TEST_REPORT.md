@@ -19,3 +19,15 @@
 | Firmas Windows | `phase12.sh` Windows: Authenticode válido tras confiar en el certificado, `HashMismatch` si se altera, `NotSigned` sin firma; certificado retirado después; 12/12 | ✅ |
 | Validación destructiva ATA / NVMe / TRIM en hardware físico | no realizada (el informe lista capacidades; `validated_on_hardware:false`) | ⚠️ |
 | Diálogos reales polkit/UAC con paquete instalado; `.rpm` en Fedora; firmado en CI | no probados aquí | ⚠️ |
+
+## v1.2.1
+
+| Área | Prueba | Resultado |
+|---|---|---|
+| Rust (Linux) | `cargo test --workspace` (incl. 7 tests de montaje y la regresión de la cadena de auditoría), clippy `-D warnings` (Linux y `x86_64-pc-windows-gnu`), fmt | ✅ |
+| Linux (loop) | `phase14.sh`: borrado deja el disco sin montar; formato + montaje GPT/ext4, MBR/FAT32, GPT/exFAT, GPT/NTFS; `mount=false`; colisión de punto de montaje; CLI `--mount/--no-mount`; cadena de auditoría | ✅ 59/59 |
+| Linux (helper real) | `phase15.sh`: `shutdown` educado = `busy` durante un borrado; `force` cancela, audita y sale | ✅ 10/10 |
+| Linux (GUI real, Xvfb) | `phase15-gui.sh`: QUIT y cierre de ventana terminan GUI y helper, socket eliminado, `shutdown` auditado | ✅ 9/9 |
+| Windows 11 (VM, disco de pruebas) | `phase14.sh`: NTFS/exFAT/FAT32, GPT/MBR; letra de unidad solo con `--mount`; escritura/lectura en el volumen | ✅ 39/39 |
+| GUI | vitest 41/41 (14 nuevos: QUIT, bloqueo en borrado/verificación/recuperación, carrera de eventos, helper perdido, Preparar disco); axe 0 violaciones (incl. diálogo QUIT, barra bloqueada, QUIT visible, diálogo no tapado) | ✅ |
+| Concurrencia | 8 procesos CLI escribiendo a la vez: cadena lineal con el arreglo, rota sin él | ✅ |

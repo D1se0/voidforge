@@ -58,6 +58,12 @@ Tras un borrado con ceros, **comprueba el disco** en solo lectura: mapa animado 
 ### 🩺 Tipo de disco, salud y consejos (v1.2)
 Detecta solo el tipo (**HDD, SSD, NVMe, USB flash/HDD, tarjeta SD, virtual, imagen**), muestra **etiquetas** (TRIM, desgaste, extraíble…) y da **recomendaciones** al borrar, formatear o recuperar (p. ej. «en SSD/NVMe prefiere Secure Erase / Sanitize; el borrado por sobrescritura no alcanza las celdas reservadas»). **Salud SMART / registro NVMe** bajo demanda, e **informe de hardware por modelo** (JSON + Markdown, con solo los 4 últimos dígitos del nº de serie). Los discos nuevos **aparecen sin cerrar la herramienta** (hot-plug).
 
+### ⌗ Preparar un disco recién borrado (v1.2.1)
+Un disco borrado con ceros **no se monta** al conectarlo: no tiene tabla de particiones ni sistema de archivos, está vacío. La pestaña **Preparar disco** lo deja listo: eliges **tabla de particiones** (GPT/MBR), **sistema de archivos** (ext4, exFAT, NTFS, FAT32, XFS, Btrfs en Linux; NTFS, exFAT y FAT32 en Windows), el **nombre del volumen** y si quieres **montarlo al terminar**. Sin marcar «montar», el disco queda formateado pero sin montar (en Linux, sin montaje; en Windows, sin letra de unidad). Marcado, se monta para ti (Linux: `/run/media/<usuario>/<nombre>`, con tus permisos; Windows: letra de unidad). Lo mismo desde la línea de comandos: `voidforge format --device … --table gpt --part exfat:rest:MiUSB --mount` (o `--no-mount`).
+
+### ⏻ QUIT y navegación protegida (v1.2.1)
+El botón **QUIT** de la barra lateral cierra la aplicación **y el helper privilegiado** (si hay un proceso en marcha lo cancela, avisando antes); la X de la ventana hace lo mismo, así no quedan procesos huérfanos. Mientras hay un proceso en marcha (borrado, formato, verificación, escaneo o recuperación) el resto de secciones quedan **bloqueadas**: solo puedes moverte dentro de la sección activa hasta que termine o lo detengas.
+
 ### 🔐 Arranque con privilegios (Linux)
 Al abrir VoidForge sin privilegios aparece un diálogo: aceptas y se pide la autenticación del sistema (polkit) o, si lo prefieres, **tu contraseña de sudo directamente en el diálogo** (se envía solo a `sudo` por stdin y se descarta). La ventana sigue siendo tu usuario; solo se eleva el helper.
 
@@ -116,8 +122,8 @@ flowchart LR
 
 | Sistema | Archivo | Pasos |
 |---|---|---|
-| 🐧 **Debian / Ubuntu** | `voidforge_<versión>_amd64.deb` | Con repositorio firmado (recomendado): ver abajo. O `sudo apt install ./voidforge_1.2.0_amd64.deb`. |
-| 🐧 **Fedora / RHEL** | `voidforge-<versión>-1.x86_64.rpm` | Repositorio firmado (abajo) o `sudo dnf install ./voidforge-1.2.0-1.x86_64.rpm`. |
+| 🐧 **Debian / Ubuntu** | `voidforge_<versión>_amd64.deb` | Con repositorio firmado (recomendado): ver abajo. O `sudo apt install ./voidforge_1.2.1_amd64.deb`. |
+| 🐧 **Fedora / RHEL** | `voidforge-<versión>-1.x86_64.rpm` | Repositorio firmado (abajo) o `sudo dnf install ./voidforge-1.2.1-1.x86_64.rpm`. |
 | 🪟 **Windows 11 x64** | `VoidForge_<versión>_x64-setup.exe` | Ejecuta el instalador (por máquina). Al abrir la app aceptará el aviso de UAC para el helper. Silencioso: `…-setup.exe /S`. |
 
 Descárgalos desde [**Releases**](https://github.com/D1se0/voidforge/releases/latest) y **comprueba siempre `SHA256SUMS`**:
@@ -204,7 +210,14 @@ Todos aceptan `--json`. Referencia completa y constructor interactivo en la [web
 <img src="docs/screenshots/10-format.png" width="49%" alt="Formato" />
 </div>
 
-Asistente de borrado de 4 pasos, mapa de calor en vivo, diseñador visual de particiones, verificación visual, explorador de recuperación, ES/EN y navegación completa por teclado. **0 violaciones de accesibilidad** (axe-core, WCAG A/AA) en 6 pantallas.
+Asistente de borrado de 4 pasos, mapa de calor en vivo, diseñador visual de particiones, verificación visual, explorador de recuperación, ES/EN y navegación completa por teclado. **0 violaciones de accesibilidad** (axe-core, WCAG A/AA) en 7 pantallas y en los diálogos.
+
+<div align="center">
+<img src="docs/screenshots/25-prepare-blank-disk.png" width="49%" alt="Preparar un disco vacío" />
+<img src="docs/screenshots/26-prepare-mounted.png" width="49%" alt="Disco preparado y montado" />
+<img src="docs/screenshots/27-nav-locked-while-running.png" width="49%" alt="Secciones bloqueadas mientras hay un proceso" />
+<img src="docs/screenshots/28-quit-dialog-running.png" width="49%" alt="QUIT con un proceso en marcha" />
+</div>
 
 <div align="center">
 <img src="docs/screenshots/17-verify-clean.png" width="49%" alt="Verificación: disco limpio" />

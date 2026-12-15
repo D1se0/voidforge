@@ -97,6 +97,33 @@ pub fn resolve_output(raw: &str, roots: &[PathBuf]) -> Result<PathBuf, String> {
     Ok(p)
 }
 
+/// Login name of a uid (`getpwuid_r`); empty when it is unknown.
+#[cfg(unix)]
+pub fn user_name(uid: u32) -> String {
+    let mut buf = vec![0u8; 4096];
+    let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut res: *mut libc::passwd = std::ptr::null_mut();
+    let rc = unsafe {
+        libc::getpwuid_r(
+            uid,
+            &mut pwd,
+            buf.as_mut_ptr() as *mut _,
+            buf.len(),
+            &mut res,
+        )
+    };
+    if rc != 0 || res.is_null() {
+        return String::new();
+    }
+    unsafe { std::ffi::CStr::from_ptr(pwd.pw_name) }
+        .to_string_lossy()
+        .into_owned()
+}
+#[cfg(not(unix))]
+pub fn user_name(_uid: u32) -> String {
+    String::new()
+}
+
 /// Hands a created file/folder (and everything below it) to the unprivileged user.
 #[cfg(unix)]
 pub fn give_to_user(path: &Path, uid: Option<u32>, gid: Option<u32>) {

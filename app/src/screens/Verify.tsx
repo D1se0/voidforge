@@ -85,7 +85,7 @@ export function VerifyScreen() {
     unsub.current?.();
     const r = await backend.call({ op: "inspect", source: { kind: "device", device_id: id }, cells: cellsN, hash });
     if (!r.ok) return setErr(r.error.message);
-    const j = r.result.job_id as number; setJob(j); trackJob(j, `verify ${id}`);
+    const j = r.result.job_id as number; setJob(j); trackJob(j, `verify ${id}`, "verify");
     const t0 = performance.now();
     unsub.current = onJob(j, (e) => {
       if (e.event === "progress" && e.data?.phase === "inspect") {

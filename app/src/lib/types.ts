@@ -32,7 +32,7 @@ export interface Prepared {
 }
 export type Action =
   | { kind: "wipe"; device_id: string; method: string; verify: string; release: boolean; cert_dir?: string }
-  | { kind: "format"; device_id: string; template?: string; table?: string; parts?: string[]; full: boolean; release: boolean };
+  | { kind: "format"; device_id: string; template?: string; table?: string; parts?: string[]; full: boolean; release: boolean; mount?: boolean };
 
 /** Everything the UI needs from the privileged helper. Implemented by the Tauri relay and by an in-browser mock. */
 export interface Backend {
@@ -63,4 +63,6 @@ export interface FoundFile {
   modified_unix?: number | null; extents?: { offset: number; len: number }[]; note?: string;
 }
 
+/** Volumes the helper mounted (Linux) or gave a drive letter (Windows) after a format. */
+export interface MountedVolume { partition: number; device: string; mountpoint: string; fs: string }
 export interface Elevation { ready: boolean; externally_managed?: boolean; platform: string; methods: string[]; method?: string | null; real?: boolean; is_root?: boolean }

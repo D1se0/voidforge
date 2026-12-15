@@ -9,7 +9,7 @@ import { elevationError } from "./ElevationGate";
 /** Top banner: shows the helper mode and lets the user switch it. Real mode restarts the helper, so the operating system
  *  asks for the administrator password (polkit) / UAC again: that prompt, not this dialog, is the actual authorisation. */
 export function ModeControl() {
-  const { mode, switchMode, switching, connected, elevation } = useApp();
+  const { mode, switchMode, switching, connected, elevation, busy } = useApp();
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [typed, setTyped] = useState("");
@@ -36,8 +36,8 @@ export function ModeControl() {
         <Badge tone={real ? "danger" : "signal"}>{real ? t("mode_real") : t("mode_dry")}</Badge>
         <span className="flex-1">{real ? t("real_banner") : t("dry_banner")}</span>
         {real
-          ? <button className="btn-ghost" disabled={switching} onClick={() => (needPw ? setBack(true) : go(false))}>{switching ? t("real_wait_short") : t("mode_switch_off")}</button>
-          : <button className="btn-danger" disabled={switching || !connected} onClick={() => setOpen(true)}>{t("mode_switch_on")}</button>}
+          ? <button className="btn-ghost" disabled={switching || !!busy} title={busy ? t("mode_locked_hint") : undefined} onClick={() => (needPw ? setBack(true) : go(false))}>{switching ? t("real_wait_short") : t("mode_switch_off")}</button>
+          : <button className="btn-danger" disabled={switching || !connected || !!busy} title={busy ? t("mode_locked_hint") : undefined} onClick={() => setOpen(true)}>{t("mode_switch_on")}</button>}
       </div>
       {open && (
         <Dialog title={t("real_title")} onClose={() => !switching && setOpen(false)}>
